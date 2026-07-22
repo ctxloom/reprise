@@ -16,6 +16,7 @@
 //! the package directory, everyone else's is the file. `docs/PLAN.md:347` forbids
 //! designing index structures that preserve cross-language comparison.
 
+pub mod cohesion;
 pub mod facts;
 pub mod graph;
 pub mod lang;
