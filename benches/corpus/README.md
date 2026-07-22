@@ -18,3 +18,19 @@ Hygiene: reprise.toml's `[scan] exclude = ["benches/**"]` keeps self-scans
 Licensing: nothing here is vendored or redistributed — the submodules are
 pointers to the upstream projects, and all content remains under its
 upstream license (see each project's own LICENSE).
+
+## Coverage invariant: at least two repositories per language
+
+Every language measured against this corpus needs **two or more** repositories.
+One repository cannot distinguish a property of the language from a property of
+that project's house style, so a single-repo accuracy or cohesion number is not
+a measurement of the language at all.
+
+Current pairs: Rust — ripgrep, serde. Python — flask, click. Go — gin, cobra.
+C — redis, curl.
+
+**redis carries vendored third-party sources under `deps/`** (jemalloc, lua, and
+others). Any harness measuring layout, cohesion, or resolution accuracy must
+exclude that subtree: it is neither redis's code nor representative of the
+language's conventions, and counting it corrupts both the numerator and the
+denominator.

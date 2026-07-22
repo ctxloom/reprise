@@ -34,3 +34,15 @@
 	shallow = true
 	update = none
 	tag = 8.8.0
+[submodule "benches/corpus/curl"]
+	path = benches/corpus/curl
+	url = https://github.com/curl/curl
+	shallow = true
+	update = none
+	tag = curl-8_21_0
+[submodule "benches/corpus/cobra"]
+	path = benches/corpus/cobra
+	url = https://github.com/spf13/cobra
+	shallow = true
+	update = none
+	tag = v1.10.2
