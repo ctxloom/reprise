@@ -1353,3 +1353,28 @@ core helper is now the only one.
 branch, the gate stays quiet; while the branch carries a finding, it keeps reporting — which is what
 a drift gate is for. Base state is SHA-keyed and cached, so the extra scope costs one cached base
 scan.
+
+## D54 — Self-edges are not coupling, and a self-loop is not a reported cycle (2026-07-22)
+
+WP5's graph engine had to answer two questions the metrics plan left open: does an edge
+from a node to itself contribute to Ca/Ce, and does a node whose only edge is a self-loop
+count as a strongly-connected component worth reporting?
+
+**Decided: no to both.** Self-edges are excluded from the coupling counts, and SCC
+reporting keeps the literal "size >= 2" rule, so a self-loop is a degenerate cycle the
+report does not surface.
+
+**Why.** Martin's package metrics measure coupling *between* units — afferent and efferent
+coupling are about who depends on you and whom you depend on. A unit depending on itself
+answers neither question, and counting it inflates both numbers with a quantity that says
+nothing about the unit's position in the graph. The SCC rule follows from the same
+reasoning: the cycle report exists to surface mutual dependencies between distinct units.
+
+**What this gives up.** A genuine self-import is often a bug signal in its own right — a C
+translation unit including itself, say. That signal is now invisible in the metrics output.
+If it is wanted it should be a separate finding with its own name, not a silent contribution
+to a coupling score, because the two mean different things to a reader.
+
+**Instrumented, not argued.** Both behaviours are pinned by tests
+(`self_edge_does_not_count_as_coupling_and_is_not_reported_as_a_cycle`), so a future change
+here is a visible test edit rather than a drift.
