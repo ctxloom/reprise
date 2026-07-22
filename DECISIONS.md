@@ -1378,3 +1378,43 @@ to a coupling score, because the two mean different things to a reader.
 **Instrumented, not argued.** Both behaviours are pinned by tests
 (`self_edge_does_not_count_as_coupling_and_is_not_reported_as_a_cycle`), so a future change
 here is a visible test edit rather than a drift.
+
+## D55 — Wave-1 metrics: measured mutation kill rates and the C shadow error bar (2026-07-22)
+
+The metrics modules landed with kill-rate claims attached. Some were measured, one was
+*inferred* from re-running only the mutants a fix had just targeted — which is the shape
+of measurement that flatters itself. All six modules were then measured unscoped, one
+module per run, via `just mutants-metrics`:
+
+| Module | Mutants | Caught | Missed | Kill rate (viable) |
+|---|---|---|---|---|
+| `metrics/lang/rust.rs` | 49 | 45 | 0 | 100% |
+| `metrics/lang/python.rs` | 44 | 41 | 0 | 100% |
+| `metrics/lang/go.rs` | 45 | 42 | 0 | 100% |
+| `metrics/lang/c.rs` | 45 | 44 | 0 | 100% |
+| `metrics/graph.rs` | 60 | 51 | 2 | 94.4% |
+| `metrics/cohesion.rs` | 14 | 12 | 1 | 92.3% |
+
+Every module clears its target. **Every survivor is a provably equivalent mutant**, each
+verified by reading the code rather than accepted from a report: the `graph.rs` pair turn
+`<` into `<=` at sites that then rewrite a value with itself, and `cohesion.rs:82`'s
+`(i+1)..n` → `(i*1)..n` adds only the self-pair `(i,i)`, which union-find ignores. One
+`graph.rs` mutant is a timeout — an induced infinite loop, functionally a kill.
+
+**The C shadow error bar, measured rather than argued.** C's use-detection is shadow-aware
+but function-wide, not scope-precise: a local sharing a file-static's name suppresses every
+use of that name in the function. The error runs in the unsafe direction — a suppressed use
+drops an edge, splits a component, and reports a file as LESS cohesive than it is. Frequency
+on real code (redis + curl, `deps/` excluded), measured through the extractor's own
+`collect_top_level`/`shadow_set` rather than a reimplementation:
+
+- 163 files carrying at least one file-static, 6452 functions, 610 static declarations
+- **2 suppressed (function, static) pairs**, in 2 files, both under `curl/docs/examples/`
+
+So the approximation is ~0.03% of functions and touches no core code in either project.
+It is a real unsoundness with a measured cost near zero — not a reason to add scope
+tracking, and not a reason to pretend the limitation is absent. The probe is a retained
+`#[ignore]`d test, so the number can be refreshed instead of remembered.
+
+**Caveat kept with the number:** this measures how often the condition fires, not the
+precision impact per firing, and the probe skips `tests/` directories alongside `deps/`.

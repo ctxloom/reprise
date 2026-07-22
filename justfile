@@ -106,22 +106,34 @@ install-static: build-static
     install -m 0755 target/x86_64-unknown-linux-musl/release/reprise "${CARGO_HOME:-$HOME/.cargo}/bin/reprise"
     @echo "Installed musl-static reprise to ${CARGO_HOME:-$HOME/.cargo}/bin/reprise"
 
-# Mutation-test the metrics modules (cargo-mutants). Coverage says a line ran;
+# Mutation-test one metrics module (cargo-mutants). Coverage says a line ran;
 # mutation says a test would have noticed if it were wrong — which is the only
-# thing that distinguishes a real assertion from a plausible-looking one.
+# thing that separates a real assertion from a plausible-looking one.
 #
-# Two operational constraints, both learned by hitting them:
-#   - The scratch tree goes OUTSIDE the repo. cargo-mutants copies the target
-#     tree, so a TMPDIR inside the worktree makes the copy recurse into itself.
-#   - It does NOT go on /tmp, which is a tmpfs here: parallel copies of the
-#     target dir fill it and take unrelated tooling down with them.
-# Low -j for the same reason: each job is a full tree copy plus a build.
-mutants-metrics:
-    mkdir -p "${HOME}/.cache/cargo-mutants-scratch"
-    TMPDIR="${HOME}/.cache/cargo-mutants-scratch" cargo mutants -j 2 --timeout 120 \
-        -f src/metrics/cohesion.rs \
-        -f src/metrics/graph.rs \
-        -f src/metrics/lang/rust.rs \
-        -f src/metrics/lang/python.rs \
-        -f src/metrics/lang/go.rs \
-        -f src/metrics/lang/c.rs
+# Runs `--in-place` inside a disposable detached worktree, per CLAUDE.md. That
+# worktree shares .git and holds only source, so cargo-mutants mutates it
+# directly instead of copying the whole target tree per job — the copying
+# variant filled a tmpfs and took unrelated tooling down with it.
+#
+# ONE module per invocation, on purpose: the whole metrics set exceeds the
+# harness's background-command duration limit, and a killed combined run yields
+# no number at all — per-module runs each leave a result behind.
+#
+# Cleanup runs at START, not only in a trap. A trap does not run on SIGKILL
+# (the same reason `reprise check` must not rely on Drop to remove its state),
+# and a killed run leaves the scratch worktree behind, which made the NEXT run
+# fail with "already exists" rather than simply reusing it.
+mutants-metrics module:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    slug="{{ replace(module, "/", "-") }}"
+    tree="${TMPDIR:-/tmp}/reprise-mutants-${slug}"
+    log="${HOME}/.cache/reprise-mutants-${slug}.log"
+    mkdir -p "$(dirname "$log")"
+    git worktree remove --force "$tree" 2>/dev/null || true
+    rm -rf "$tree"
+    git worktree prune
+    git worktree add --detach --force "$tree" HEAD
+    trap 'git worktree remove --force "$tree" 2>/dev/null || true; rm -rf "$tree"' EXIT
+    cargo mutants -d "$tree" --in-place --timeout 120 -f "{{ module }}" -- --lib 2>&1 | tee "$log"
+    echo "log: $log"

@@ -15,6 +15,11 @@
 # reprise's own on-disk scan cache (dogfood scans; spec §4, DECISIONS.md D8)
 .reprise/
 
+# cargo-mutants run artifacts (`just mutants-metrics`); the durable record is
+# the log under ~/.cache, not this directory
+/mutants.out
+/mutants.out.old
+
 # local agent/session tool state — never commit
 .claude/
 .ctxloom/

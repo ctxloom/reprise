@@ -435,3 +435,115 @@ fn reformatting_does_not_change_lcom4() {
     let reformatted = cohesion::analyze(&only_container(REFORMAT_WHITESPACE)).lcom4;
     assert_eq!(base, reformatted);
 }
+
+// ============================================================================
+// Precision probe: how often is the function-wide shadow approximation
+// actually exercised on real C?
+// ============================================================================
+
+/// The module doc records a known unsoundness: a local or parameter sharing a
+/// file-static's name suppresses EVERY use of that name in the function, not
+/// only the uses after the declaration. That trade buys buildless, resolution-
+/// free extraction — but its cost was argued, never measured, and the error is
+/// in the unsafe direction: suppressing a real use DROPS an edge, which splits
+/// a component and reports a file as LESS cohesive than it is.
+///
+/// This probe measures the frequency of the shadowing condition on real code,
+/// using the SAME `collect_top_level`/`shadow_set` the extractor uses — a
+/// reimplementation here would be the exact duplication this tool exists to
+/// catch, and would drift from the code it claims to measure.
+///
+/// Ignored by default: it needs `just corpus-fetch`. Run with
+/// `cargo test --lib c_shadow_approximation -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs benches/corpus; run explicitly to refresh the measurement"]
+fn c_shadow_approximation_frequency_on_real_code() {
+    let mut files = 0usize;
+    let mut functions = 0usize;
+    let mut statics_seen = 0usize;
+    let mut shadowed_pairs = 0usize;
+    let mut affected_files = Vec::new();
+
+    for repo in ["redis", "curl"] {
+        let root = std::path::Path::new("benches/corpus").join(repo);
+        if !root.exists() {
+            eprintln!("skipping {repo}: not fetched");
+            continue;
+        }
+        for path in c_sources(&root) {
+            let Ok(src) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut parser = tree_sitter::Parser::new();
+            if parser
+                .set_language(&crate::lang::Lang::C.ts_language())
+                .is_err()
+            {
+                continue;
+            }
+            let Some(tree) = parser.parse(&src, None) else {
+                continue;
+            };
+            let mut statics = Vec::new();
+            let mut funcs = Vec::new();
+            collect_top_level(tree.root_node(), &src, &mut statics, &mut funcs);
+            if statics.is_empty() {
+                continue;
+            }
+            files += 1;
+            statics_seen += statics.len();
+            let mut file_hits = 0usize;
+            for f in &funcs {
+                functions += 1;
+                let shadow = shadow_set(*f, &src);
+                let hits = statics.iter().filter(|s| shadow.contains(*s)).count();
+                shadowed_pairs += hits;
+                file_hits += hits;
+            }
+            if file_hits > 0 {
+                affected_files.push((path.display().to_string(), file_hits));
+            }
+        }
+    }
+
+    if files == 0 {
+        eprintln!("corpus absent — nothing measured");
+        return;
+    }
+
+    affected_files.sort_by_key(|f| std::cmp::Reverse(f.1));
+    eprintln!("--- C shadow-approximation probe ---");
+    eprintln!("files with >=1 file-static: {files}");
+    eprintln!("functions examined:         {functions}");
+    eprintln!("file-static declarations:   {statics_seen}");
+    eprintln!("(function, static) pairs suppressed by shadowing: {shadowed_pairs}");
+    eprintln!("files affected: {}", affected_files.len());
+    for (f, n) in affected_files.iter().take(15) {
+        eprintln!("  {n:4}  {f}");
+    }
+}
+
+/// Every `.c` under `root`, excluding redis's vendored `deps/` — third-party
+/// sources are neither the project's code nor representative of its
+/// conventions, and counting them corrupts the denominator.
+fn c_sources(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if name != "deps" && name != ".git" && name != "tests" {
+                    stack.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "c") {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
