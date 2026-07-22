@@ -20,6 +20,7 @@ pub mod ir;
 pub mod lang;
 pub mod matchtree;
 pub mod memory;
+pub mod metrics;
 pub mod normalize;
 pub mod pack;
 pub mod rawmemo;
