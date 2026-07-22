@@ -105,3 +105,23 @@ build-static target="x86_64-unknown-linux-musl":
 install-static: build-static
     install -m 0755 target/x86_64-unknown-linux-musl/release/reprise "${CARGO_HOME:-$HOME/.cargo}/bin/reprise"
     @echo "Installed musl-static reprise to ${CARGO_HOME:-$HOME/.cargo}/bin/reprise"
+
+# Mutation-test the metrics modules (cargo-mutants). Coverage says a line ran;
+# mutation says a test would have noticed if it were wrong — which is the only
+# thing that distinguishes a real assertion from a plausible-looking one.
+#
+# Two operational constraints, both learned by hitting them:
+#   - The scratch tree goes OUTSIDE the repo. cargo-mutants copies the target
+#     tree, so a TMPDIR inside the worktree makes the copy recurse into itself.
+#   - It does NOT go on /tmp, which is a tmpfs here: parallel copies of the
+#     target dir fill it and take unrelated tooling down with them.
+# Low -j for the same reason: each job is a full tree copy plus a build.
+mutants-metrics:
+    mkdir -p "${HOME}/.cache/cargo-mutants-scratch"
+    TMPDIR="${HOME}/.cache/cargo-mutants-scratch" cargo mutants -j 2 --timeout 120 \
+        -f src/metrics/cohesion.rs \
+        -f src/metrics/graph.rs \
+        -f src/metrics/lang/rust.rs \
+        -f src/metrics/lang/python.rs \
+        -f src/metrics/lang/go.rs \
+        -f src/metrics/lang/c.rs
