@@ -93,13 +93,26 @@ impl Graph {
     /// Adjacency list, deduplicated per source node, self-edges retained (SCC
     /// and reachability both need them present; `martin_metrics` filters them
     /// out separately since coupling excludes self-loops).
+    ///
+    /// Neighbor lists are sorted. The final SCC partition and reachability set
+    /// are mathematically independent of visitation order, so this is not
+    /// needed for correctness — but leaving it to `HashSet`'s iteration order
+    /// (randomized per process by `RandomState`) would make the internal DFS
+    /// traversal, and therefore which exact code path each edge exercises,
+    /// vary run to run. That turns "does this input exercise this line"
+    /// into a coin flip, which is untestable and made mutation testing
+    /// itself nondeterministic while this was unsorted.
     fn adjacency(&self) -> HashMap<NodeId, Vec<NodeId>> {
         let mut adj: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
         for e in &self.edges {
             adj.entry(e.from).or_default().insert(e.to);
         }
         adj.into_iter()
-            .map(|(k, v)| (k, v.into_iter().collect()))
+            .map(|(k, v)| {
+                let mut neighbors: Vec<NodeId> = v.into_iter().collect();
+                neighbors.sort();
+                (k, neighbors)
+            })
             .collect()
     }
 

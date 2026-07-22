@@ -230,6 +230,40 @@ fn overlapping_cycles_collapse_to_one_maximal_scc_and_a_disjoint_cycle_stays_sep
     );
 }
 
+#[test]
+fn an_edge_into_an_already_finished_node_does_not_manufacture_a_cycle() {
+    // A -> B, A -> C, C -> B. Node ids are chosen so B < C, and adjacency
+    // lists are sorted (see `Graph::adjacency`), so DFS from A visits B
+    // first: B has no outgoing edges, so it finishes and comes OFF the
+    // Tarjan stack before C is even discovered. When C is then visited and
+    // follows its edge to B, B is a "cross edge" target — already indexed,
+    // but no longer on the stack. Tarjan's algorithm must NOT treat that as
+    // a back-edge into the current DFS path (the `on_stack` check exists
+    // exactly to distinguish a real back-edge from a cross-edge to an
+    // already-closed component). There is no cycle here at all: A->B, A->C,
+    // C->B is a DAG (B has no outgoing edges, so nothing points back to A or
+    // C). Every node must therefore end up in its own singleton SCC, and the
+    // size->=2 report must be empty.
+    let nodes = vec![NodeId(1), NodeId(2), NodeId(3)];
+    let edges = vec![edge(1, 2), edge(1, 3), edge(3, 2)];
+    let g = Graph::new(nodes, edges, HashMap::new());
+    assert!(g.sccs().is_empty());
+}
+
+#[test]
+fn a_two_cycle_hanging_off_a_root_is_reported_without_absorbing_the_root() {
+    // A -> B -> C -> B. B and C form a genuine 2-cycle (B->C->B); A merely
+    // points INTO the cycle and is not reachable FROM the cycle, so A is not
+    // part of it. The correct SCC partition is exactly {B, C} (one
+    // component, size 2) plus A as an untouched singleton — never {A,B,C}
+    // (A is not on any cycle) and never three singletons (B and C really do
+    // reach each other).
+    let nodes = vec![NodeId(1), NodeId(2), NodeId(3)];
+    let edges = vec![edge(1, 2), edge(2, 3), edge(3, 2)];
+    let g = Graph::new(nodes, edges, HashMap::new());
+    assert_eq!(g.sccs(), vec![vec![NodeId(2), NodeId(3)]]);
+}
+
 // ---------------------------------------------------------------------------
 // A known-by-hand Martin worked example.
 // ---------------------------------------------------------------------------
