@@ -97,7 +97,11 @@ fn main() -> anyhow::Result<()> {
     clear_cache(root);
     let control_cold_c = time_single_scan(root, &newest, &cfg)?;
 
-    let control = median3(control_cold_a.wall, control_cold_b.wall, control_cold_c.wall);
+    let control = median3(
+        control_cold_a.wall,
+        control_cold_b.wall,
+        control_cold_c.wall,
+    );
 
     println!("\n## S0.2 — historical scan cost (within-run ratios)");
     println!(
