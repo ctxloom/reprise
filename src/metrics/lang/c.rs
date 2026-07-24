@@ -179,13 +179,16 @@ fn collect_includes(node: Node, src: &str, out: &mut Vec<ImportFact>) {
 /// A `preproc_include`'s span, trimmed of the trailing-newline row the
 /// grammar folds into the directive node itself: unlike ordinary statement
 /// nodes (`;`-terminated), a preprocessor directive's terminator IS the
-/// newline, so `end_position()` lands at column 0 of the FOLLOWING line —
-/// without this trim, a single-line `#include` would misreport as spanning
-/// two lines.
+/// newline, so `end_position()` normally lands at column 0 of the FOLLOWING
+/// line — without this trim, a single-line `#include` would misreport as
+/// spanning two lines. The one case with no newline to consume is a file
+/// that ends immediately after the include with no trailing `\n`: there
+/// `end_position()` lands mid-line (nonzero column) on the SAME row as
+/// `start`, and no trim is needed or applied.
 fn preproc_line_span(node: Node) -> (u32, u32) {
     let start = node.start_position().row as u32 + 1;
     let end_pos = node.end_position();
-    let end = if end_pos.column == 0 && end_pos.row as u32 + 1 > start {
+    let end = if end_pos.column == 0 {
         end_pos.row as u32
     } else {
         end_pos.row as u32 + 1

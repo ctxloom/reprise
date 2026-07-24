@@ -109,6 +109,16 @@ fn includes_carry_the_preproc_includes_own_line_span() {
 }
 
 #[test]
+fn an_include_with_no_trailing_newline_at_eof_still_gets_a_single_line_span() {
+    // No `\n` after the closing `>` — nothing for the grammar to fold into
+    // the directive node, so `end_position()` lands mid-line on the SAME
+    // row as `start` (the untrimmed branch of `preproc_line_span`).
+    let facts = extract(std::path::Path::new("f.c"), "#include <stdio.h>");
+    assert_eq!(facts.imports.len(), 1);
+    assert_eq!(facts.imports[0].span, (1, 1));
+}
+
+#[test]
 fn a_file_with_no_includes_yields_no_import_facts() {
     let facts = extract(
         std::path::Path::new("f.c"),

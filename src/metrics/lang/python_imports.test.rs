@@ -197,6 +197,29 @@ fn a_plain_class_is_concrete() {
     assert_eq!(facts.concrete_types, 1);
 }
 
+#[test]
+fn a_dotted_abc_base_is_still_recognized_as_abstract() {
+    // `abc.ABC` (an `attribute` base, not a bare `identifier`) — the module-
+    // qualified spelling, as common as the bare `ABC` import.
+    let facts = extract(
+        std::path::Path::new("f.py"),
+        "import abc\nclass Shape(abc.ABC):\n    pass\n",
+    );
+    assert_eq!(facts.abstract_types, 1);
+    assert_eq!(facts.concrete_types, 0);
+}
+
+#[test]
+fn a_decorator_other_than_abstractmethod_does_not_make_a_class_abstract() {
+    // A decorated method that is NOT `@abstractmethod` (here `@staticmethod`)
+    // must not trip the abstractness check — only the specific decorator
+    // name counts, not "any decorated method at all".
+    let src = "class Base:\n    @staticmethod\n    def run(): ...\n";
+    let facts = extract(std::path::Path::new("f.py"), src);
+    assert_eq!(facts.abstract_types, 0);
+    assert_eq!(facts.concrete_types, 1);
+}
+
 // ============================================================================
 // WP3 conformance gate (§7.2): every kind/field `python.rs` references must
 // still exist in the pinned `tree-sitter-python` grammar it links against.
