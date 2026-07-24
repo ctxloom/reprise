@@ -14,7 +14,6 @@ use anyhow::{Context, bail};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Divergence increase below this is measurement noise, not drift (D20).
 pub const DIVERGENCE_EPS: f64 = 0.01;
@@ -47,21 +46,8 @@ impl DiffMap {
     }
 }
 
-/// Every git child must ignore hook-injected env: an inherited
-/// GIT_INDEX_FILE/GIT_DIR/GIT_WORK_TREE redirects this process's git
-/// children at the CALLER's repo state (a pre-commit hook's index),
-/// corrupting it. Always spawn git through here.
-pub(crate) fn git_cmd(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo);
-    cmd.env_remove("GIT_INDEX_FILE");
-    cmd.env_remove("GIT_DIR");
-    cmd.env_remove("GIT_WORK_TREE");
-    cmd
-}
-
 fn git_diff(root: &Path, base: &str) -> anyhow::Result<DiffMap> {
-    let probe = git_cmd(root)
+    let probe = crate::vcs::git_cmd(root)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .context("running git (is it installed?)")?;
@@ -78,7 +64,7 @@ fn git_diff(root: &Path, base: &str) -> anyhow::Result<DiffMap> {
     // checkout fails commits over other sessions' work-in-progress.
     // --relative both restricts the diff to the scan root and emits paths
     // relative to it; -U0 hunks carry exact touched ranges (D7a).
-    let out = git_cmd(root)
+    let out = crate::vcs::git_cmd(root)
         .args([
             "diff",
             "--no-ext-diff",
@@ -343,7 +329,7 @@ fn base_state_cfg_sig(cfg: &Config, legs: &VersionLegs) -> u64 {
 /// `git archive` fallback: object reads do not care about the checkout layout
 /// that made `worktree add` fail.
 fn base_state(root: &Path, cfg: &Config, base: &str) -> anyhow::Result<(Baseline, String)> {
-    let sha_out = git_cmd(root)
+    let sha_out = crate::vcs::git_cmd(root)
         .args(["rev-parse", "--verify"])
         .arg(format!("{base}^{{commit}}"))
         .output()?;

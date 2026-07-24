@@ -158,10 +158,10 @@ fn list_entries(root: &Path, rev: &GitRev) -> anyhow::Result<Vec<(PathBuf, Strin
     // and escapes any path with a special character, and we would have to unquote
     // it correctly to find the file again.
     let out = match rev {
-        GitRev::Index => crate::check::git_cmd(root)
+        GitRev::Index => crate::vcs::git_cmd(root)
             .args(["ls-files", "--stage", "-z"])
             .output()?,
-        GitRev::Ref(r) => crate::check::git_cmd(root)
+        GitRev::Ref(r) => crate::vcs::git_cmd(root)
             .args(["ls-tree", "-r", "-z"])
             .arg(r)
             .output()?,
@@ -217,7 +217,7 @@ fn cat_blobs<'a>(
         return Ok(Vec::new());
     }
 
-    let mut child = crate::check::git_cmd(root)
+    let mut child = crate::vcs::git_cmd(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
