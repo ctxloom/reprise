@@ -137,3 +137,9 @@ mutants-metrics module:
     trap 'git worktree remove --force "$tree" 2>/dev/null || true; rm -rf "$tree"' EXIT
     cargo mutants -d "$tree" --in-place --timeout 120 -f "{{ module }}" -- --lib 2>&1 | tee "$log"
     echo "log: $log"
+
+# S0.2/S0.3 measurement harness (gates WP6). Needs a FULL-HISTORY clone
+# outside the repo (the corpus submodules are shallow by design). Reports
+# within-run ratios against an interleaved control — wall drifts +/-50% here.
+s0-history repo n="100":
+    cargo run --release --example s0_history -- {{ repo }} {{ n }}
