@@ -162,7 +162,14 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
             };
             match tree.resolve_import(i, path, *is_glob) {
                 modtree::Resolution::Edge(target) => {
-                    edges.insert((path_string(&f.file), path_string(tree.path_of(target))));
+                    // Root-relative endpoints (§4.2): production `file` paths are
+                    // absolute, and an absolute node here would never match the
+                    // same file named root-relative by the co-change/clone layers
+                    // in WP7. Both sides strip root.
+                    edges.insert((
+                        rel_string(&f.file, root),
+                        rel_string(tree.path_of(target), root),
+                    ));
                 }
                 modtree::Resolution::External => unresolved_external += 1,
                 modtree::Resolution::Unknown => unresolved_unknown += 1,
@@ -221,8 +228,14 @@ fn read_manifest(root: &Path, dir: &Path) -> CargoManifest {
     }
 }
 
-fn path_string(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
+/// `p` as a root-relative `/`-separated string — the canonical node form every
+/// layer shares (§4.2). Production `file` paths are absolute (`root.join(rel)`);
+/// already-relative fixture paths no-op through `strip_prefix`.
+fn rel_string(p: &Path, root: &Path) -> String {
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 #[cfg(test)]

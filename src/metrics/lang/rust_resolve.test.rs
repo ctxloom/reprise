@@ -494,3 +494,44 @@ fn orphaned_file_fails_closed_on_crate_but_self_still_resolves() {
     // crate::lib_item fails closed from the orphan's unknown tree position.
     assert_eq!(out.unresolved_unknown, 1);
 }
+
+// ============================================================================
+// Regression: production feeds ABSOLUTE file paths (`root.join(rel)`). Both
+// endpoints must be root-relative so a module file interns to one node across
+// this layer and WP7's co-change/clone layers (§4.2). Pre-fix, edges were
+// absolute→absolute, invisible to the root-relative layers.
+// ============================================================================
+#[test]
+fn absolute_file_paths_yield_root_relative_edges() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // Same fixture as a basic mod-tree edge, but stored ABSOLUTE like production.
+    let files = [
+        ("Cargo.toml", "[package]\nname=\"x\"\n"),
+        ("src/lib.rs", "mod a;\nuse crate::a::Foo;\n"),
+        ("src/a.rs", "pub struct Foo;\n"),
+    ];
+    let mut facts = Vec::new();
+    for (rel, src) in files {
+        let abs = root.join(rel);
+        if let Some(p) = abs.parent() {
+            std::fs::create_dir_all(p).ok();
+        }
+        std::fs::write(&abs, src).unwrap();
+        facts.push(crate::metrics::lang::rust::extract(&abs, src));
+    }
+    let out = resolve(&facts, root);
+    for e in &out.edges {
+        assert!(
+            !e.from.starts_with('/') && !e.to.starts_with('/'),
+            "endpoints must be root-relative, got {e:?}"
+        );
+    }
+    assert!(
+        out.edges
+            .iter()
+            .any(|e| e.from == "src/lib.rs" && e.to == "src/a.rs"),
+        "expected root-relative lib.rs -> a.rs edge, got {:?}",
+        out.edges
+    );
+}
