@@ -220,21 +220,24 @@ fn relative_import_level_one_stays_in_the_current_package_no_climb() {
 }
 
 #[test]
-fn relative_import_from_a_package_init_to_its_own_names_is_a_documented_self_edge() {
+fn relative_import_from_a_package_init_to_its_own_names_yields_no_self_edge() {
     // `from . import sibling` inside pkg/__init__.py itself: level=1,
     // module=None, so the target directory is dir(pkg/__init__.py) = "pkg",
     // whose __init__.py IS the importing file. File-granularity resolution
     // cannot distinguish "sibling is a submodule" from "sibling is a name
-    // bound inside __init__.py" without the imported-name list (not carried
-    // by `ImportDetail::Python`) — a real §8.2 gap, exercised here so the
-    // behavior is locked down rather than accidentally changing later.
+    // bound inside __init__.py" without the imported-name list (not carried by
+    // `ImportDetail::Python`) — a real §8.2 gap. Rather than emit the resulting
+    // self-edge, the resolver drops it (D54: a file coupling to itself is not
+    // coupling, and the graph engine drops self-edges regardless). This is the
+    // precision fix that took flask from 0.979 to 1.000 against the oracle.
     let dir = tempfile::TempDir::new().unwrap();
     touch(dir.path(), "pkg/__init__.py");
     let facts = vec![file_with("pkg/__init__.py", vec![import(1, None, false)])];
     let out = resolve(&facts, dir.path());
-    assert_eq!(
-        edges(&out),
-        vec![("pkg/__init__.py".to_string(), "pkg/__init__.py".to_string())]
+    assert!(
+        edges(&out).is_empty(),
+        "self-edge must be dropped: {:?}",
+        edges(&out)
     );
 }
 
@@ -441,5 +444,33 @@ fn absolute_file_paths_yield_root_relative_edges() {
         edges(&out),
         vec![("pkg/a.py".to_string(), "pkg/b.py".to_string())],
         "absolute inputs must produce root-relative endpoints"
+    );
+}
+
+// ============================================================================
+// Precision (S0.1-driven, D54): `from . import x` inside a package's own
+// __init__.py resolves the package to that same file. That self-edge is not
+// coupling and the graph engine drops it — the resolver must not emit it. This
+// took flask from 0.979 to 1.000 precision.
+// ============================================================================
+#[test]
+fn a_package_init_importing_from_itself_emits_no_self_edge() {
+    let root = PathBuf::from("/proj/repo");
+    let facts = vec![
+        FileFacts {
+            file: root.join("pkg/__init__.py"),
+            imports: vec![import(1, None, false)], // `from . import x`
+            ..FileFacts::default()
+        },
+        FileFacts {
+            file: root.join("pkg/x.py"),
+            ..FileFacts::default()
+        },
+    ];
+    let out = resolve(&facts, &root);
+    assert!(
+        out.edges.iter().all(|e| e.from != e.to),
+        "no self-edge may be emitted: {:?}",
+        out.edges
     );
 }

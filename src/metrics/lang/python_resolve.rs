@@ -68,6 +68,11 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
                 continue;
             };
             match resolve_one(&index, &dir, *level, module.as_deref()) {
+                // A file coupling to itself is not coupling (D54; the graph engine
+                // drops self-edges anyway). `from . import x` inside a package's
+                // own `__init__.py` resolves the package to that same file — a
+                // self-edge the documented known-gap warns about; skip it.
+                Resolution::Edge(to) if to == from => {}
                 Resolution::Edge(to) => out.edges.push(ResolvedEdge {
                     from: from.clone(),
                     to,
