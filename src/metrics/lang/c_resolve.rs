@@ -15,13 +15,20 @@ use crate::metrics::resolve::{ResolveOutput, ResolvedEdge};
 use std::collections::HashSet;
 use std::path::Path;
 
-pub fn resolve(facts: &[FileFacts], _root: &Path) -> ResolveOutput {
-    let index: HashSet<String> = facts.iter().map(|f| path_str(&f.file)).collect();
+pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
+    // Endpoints are root-relative. Production sources (`FsSource`/`GitSource`)
+    // hand out absolute `file` paths, but the graph interns nodes by string and
+    // WP7 compares this layer against co-change/clone layers that are all
+    // root-relative (§4.2) — so an absolute endpoint here would silently fail to
+    // match the same file in another layer. Both the index and every emitted
+    // endpoint are stripped to root-relative; `to` follows because it is drawn
+    // from the index.
+    let index: HashSet<String> = facts.iter().map(|f| rel_str(&f.file, root)).collect();
     let mut out = ResolveOutput::default();
 
     for file in facts {
-        let from = path_str(&file.file);
-        let including_dir = dir_of(&file.file);
+        let from = rel_str(&file.file, root);
+        let including_dir = dir_of_rel(&file.file, root);
         for import in &file.imports {
             let ImportDetail::C { form } = &import.detail else {
                 continue;
@@ -122,8 +129,18 @@ fn normalize_join(dir: &str, include: &str) -> String {
     parts.join("/")
 }
 
-fn dir_of(file: &Path) -> String {
-    file.parent().map(path_str).unwrap_or_default()
+/// `file` as a root-relative `/`-separated string. Absolute in production
+/// (`root.join(rel)`); already-relative fixture paths no-op through
+/// `strip_prefix`. This is the canonical node form every layer shares (§4.2).
+fn rel_str(file: &Path, root: &Path) -> String {
+    path_str(file.strip_prefix(root).unwrap_or(file))
+}
+
+/// The root-relative directory of `file` — the base for resolving a quoted
+/// `#include "..."` relative to the including file.
+fn dir_of_rel(file: &Path, root: &Path) -> String {
+    let rel = file.strip_prefix(root).unwrap_or(file);
+    rel.parent().map(path_str).unwrap_or_default()
 }
 
 fn path_str(p: &Path) -> String {

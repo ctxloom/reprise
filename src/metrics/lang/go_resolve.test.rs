@@ -172,3 +172,78 @@ fn real_world_gin_internal_import_resolves_under_the_module_path() {
     );
     assert_eq!(out.unresolved_external, 1, "net/http is stdlib, external");
 }
+
+// ============================================================================
+// Regression — production sources hand out ABSOLUTE file paths
+// (`root.join(rel)`), and `from` must still be root-relative so it interns to
+// the same graph node as a `to` endpoint naming the same directory. The
+// earlier `dir_of` took `file.parent()` without stripping root, so an absolute
+// input produced an absolute `from` against a relative `to` — internally
+// inconsistent edges that read as 0% precision against the go-list oracle.
+// Oracle: this is the exact shape `FsSource`/`GitSource` feed the resolver.
+// ============================================================================
+#[test]
+fn absolute_file_paths_still_yield_root_relative_package_dirs() {
+    let root = fixture_root("example.com/app");
+    let abs = root.path().join("pkg/a/a.go");
+    let facts = vec![FileFacts {
+        file: abs,
+        imports: vec![ImportFact {
+            span: (1, 1),
+            detail: crate::metrics::facts::ImportDetail::Go {
+                path: "example.com/app/pkg/b".to_string(),
+            },
+        }],
+        ..FileFacts::default()
+    }];
+    let out = resolve(&facts, root.path());
+    assert_eq!(
+        out.edges,
+        vec![ResolvedEdge {
+            from: "pkg/a".to_string(),
+            to: "pkg/b".to_string(),
+        }],
+        "absolute input must produce a root-relative `from`, matching `to`"
+    );
+}
+
+// ============================================================================
+// Precision (S0.1-driven): a `testdata` directory is not a Go package. A file
+// inside one emits no edges, and an import landing in one is not a dependency.
+// Oracle: `go list ./...` excludes testdata entirely; matching it is what took
+// gin from 0.73 to 0.92 precision.
+// ============================================================================
+#[test]
+fn testdata_directories_are_not_packages_on_either_endpoint() {
+    let root = fixture_root("example.com/app");
+    let facts = vec![
+        // A real package importing a testdata dir: no edge (target not a package).
+        go_file("pkg/a/a.go", &["example.com/app/testdata/fix"]),
+        // A file INSIDE testdata importing a real package: no edge (source not a package).
+        go_file("testdata/fix/f.go", &["example.com/app/pkg/a"]),
+    ];
+    let out = resolve(&facts, root.path());
+    assert!(
+        out.edges.is_empty(),
+        "testdata is never a package edge: {:?}",
+        out.edges
+    );
+}
+
+// ============================================================================
+// Precision (S0.1-driven): a package coupling to itself is not coupling (D54).
+// Go's external-test-package idiom (`package doc_test` in `doc/` importing
+// `doc`) produces this shape; the resolver must not emit the self-edge, which
+// is what took cobra to 1.00 precision.
+// ============================================================================
+#[test]
+fn a_package_importing_itself_emits_no_self_edge() {
+    let root = fixture_root("example.com/app");
+    let facts = vec![go_file("doc/doc_test.go", &["example.com/app/doc"])];
+    let out = resolve(&facts, root.path());
+    assert!(
+        out.edges.is_empty(),
+        "self-edge must not be emitted: {:?}",
+        out.edges
+    );
+}

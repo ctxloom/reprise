@@ -29,12 +29,26 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
 
     let mut out = ResolveOutput::default();
     for file in facts {
-        let from = dir_of(&file.file);
+        let from = dir_of(&file.file, root);
+        // A `testdata` directory is NOT a Go package — the toolchain excludes it
+        // from `go list ./...` entirely (it holds fixtures, not compiled code).
+        // A file inside one contributes no coupling edges, and an import that
+        // lands in one is not an inter-package dependency. Skipping both keeps
+        // this resolver's edge set to real packages, matching the oracle's own
+        // definition of "package" rather than manufacturing test-fixture edges.
+        if is_testdata(&from) {
+            continue;
+        }
         for import in &file.imports {
             let ImportDetail::Go { path } = &import.detail else {
                 continue;
             };
             match resolve_one(path, &module) {
+                // A package coupling to itself is not coupling (D54: self-edges
+                // are excluded, and the graph engine drops them anyway). Go's
+                // external-test-package idiom (`package doc_test` in `doc/`
+                // importing `doc`) produces exactly this shape; skip it.
+                Some(to) if to == from || is_testdata(&to) => {}
                 Some(to) => out.edges.push(ResolvedEdge {
                     from: from.clone(),
                     to,
@@ -44,6 +58,12 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
         }
     }
     out
+}
+
+/// Whether a `/`-separated package dir has a `testdata` path segment. Go treats
+/// any such directory (and everything under it) as non-package fixture data.
+fn is_testdata(dir: &str) -> bool {
+    dir.split('/').any(|seg| seg == "testdata")
 }
 
 /// One import path against the module path (§8.2 step 1): under the module
@@ -78,12 +98,19 @@ fn module_path(root: &Path) -> Option<String> {
     None
 }
 
-/// The root-relative directory containing `file` — Go's per-file package
-/// dir — as a `/`-separated string (`""` for a file directly at the scan
-/// root, which is itself a valid, distinct node id: `Path::parent` already
-/// yields `Some("")` there, so no separate empty-vs-missing branch is needed).
-fn dir_of(file: &Path) -> String {
-    file.parent()
+/// The root-relative directory containing `file` — Go's per-file package dir —
+/// as a `/`-separated string (`""` for a file directly at the scan root).
+///
+/// `file` arrives ABSOLUTE from the production sources (`FsSource`/`GitSource`
+/// hand out `root.join(rel)`), so the root prefix must be stripped: the target
+/// side of every edge is already root-relative (it is derived from the module
+/// suffix), and the graph interns endpoints by string, so a root-relative
+/// `from` against a root-relative `to` is the whole point — an absolute `from`
+/// would make the same directory two different nodes. If `file` is already
+/// relative (a bare fixture path), `strip_prefix` no-ops and it is used as-is.
+fn dir_of(file: &Path, root: &Path) -> String {
+    let rel = file.strip_prefix(root).unwrap_or(file);
+    rel.parent()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default()
 }

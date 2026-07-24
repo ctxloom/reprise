@@ -13,9 +13,9 @@
 //! which directories own an `__init__.py` — is already present in the
 //! `FileFacts` path list for this partition (the same file listing the scan
 //! already walked). Unlike Go's `go.mod` or Rust's `Cargo.toml`, Python
-//! resolution reads no manifest, so `root` is unused here — it stays in the
-//! signature only because [`crate::metrics::resolve::resolve`] dispatches to
-//! every language uniformly.
+//! resolution reads no manifest; `root` is used only to strip the absolute
+//! prefix off each `file` so endpoints are the root-relative form every layer
+//! shares (§4.2).
 //!
 //! **Relative imports** (`level >= 1`) are mechanical directory arithmetic:
 //! a module's `__package__` is exactly its own containing directory, whether
@@ -50,12 +50,19 @@ use crate::metrics::resolve::{ResolveOutput, ResolvedEdge};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-pub fn resolve(facts: &[FileFacts], _root: &Path) -> ResolveOutput {
-    let index = Index::build(facts);
+pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
+    // Endpoints are root-relative FILE paths (§4.2). Production sources hand out
+    // absolute `file` paths whose components would otherwise carry the whole
+    // `/home/.../repo` prefix into both the index and every `to`, while `from`
+    // kept its leading slash — two spellings of the same file, invisible to each
+    // other at graph-intern time and across WP7's layers. Stripping root here
+    // makes `from` and `to` the identical root-relative form (both are
+    // `join(root-relative components)`).
+    let index = Index::build(facts, root);
     let mut out = ResolveOutput::default();
     for file_facts in facts {
-        let from = file_facts.file.to_string_lossy().into_owned();
-        let dir = dir_components(&file_facts.file);
+        let from = join(&components_rel(&file_facts.file, root));
+        let dir = dir_components_rel(&file_facts.file, root);
         for import in &file_facts.imports {
             let ImportDetail::Python { level, module, .. } = &import.detail else {
                 continue;
@@ -91,8 +98,11 @@ struct Index {
 }
 
 impl Index {
-    fn build(facts: &[FileFacts]) -> Self {
-        let files: HashSet<Vec<String>> = facts.iter().map(|f| components(&f.file)).collect();
+    fn build(facts: &[FileFacts], root: &Path) -> Self {
+        let files: HashSet<Vec<String>> = facts
+            .iter()
+            .map(|f| components_rel(&f.file, root))
+            .collect();
 
         let mut dirs: HashSet<Vec<String>> = HashSet::new();
         for path in &files {
@@ -147,8 +157,17 @@ fn components(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn dir_components(path: &Path) -> Vec<String> {
-    let mut c = components(path);
+/// Root-relative path components. Production `file` paths are absolute
+/// (`root.join(rel)`); without stripping root, `components` would fold the whole
+/// `/home/.../repo` prefix into the module path, so an import `pkg.b` would
+/// "resolve" to `home/.../repo/pkg/b.py` and never match anything a co-change or
+/// clone layer names root-relative. Already-relative fixture paths no-op.
+fn components_rel(path: &Path, root: &Path) -> Vec<String> {
+    components(path.strip_prefix(root).unwrap_or(path))
+}
+
+fn dir_components_rel(path: &Path, root: &Path) -> Vec<String> {
+    let mut c = components_rel(path, root);
     c.pop();
     c
 }

@@ -209,3 +209,33 @@ fn real_world_redis_server_c_sibling_includes_resolve_directly() {
         to: "src/monotonic.h".to_string(),
     }));
 }
+
+// ============================================================================
+// Regression: production sources feed ABSOLUTE file paths. Both endpoints must
+// come out root-relative so the same header interns to one graph node across
+// this layer and WP7's co-change/clone layers (§4.2). Pre-fix, edges were
+// absolute→absolute, invisible to the root-relative layers.
+// ============================================================================
+#[test]
+fn absolute_file_paths_yield_root_relative_edges() {
+    use crate::metrics::facts::{CInclude, ImportDetail, ImportFact};
+    let root = std::path::Path::new("/proj/repo");
+    let hdr = FileFacts {
+        file: root.join("inc/util.h"),
+        ..FileFacts::default()
+    };
+    let src = FileFacts {
+        file: root.join("src/main.c"),
+        imports: vec![ImportFact {
+            span: (1, 1),
+            detail: ImportDetail::C {
+                form: CInclude::Quoted("../inc/util.h".to_string()),
+            },
+        }],
+        ..FileFacts::default()
+    };
+    let out = resolve(&[hdr, src], root);
+    assert_eq!(out.edges.len(), 1);
+    assert_eq!(out.edges[0].from, "src/main.c");
+    assert_eq!(out.edges[0].to, "inc/util.h");
+}

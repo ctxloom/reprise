@@ -143,3 +143,8 @@ mutants-metrics module:
 # within-run ratios against an interleaved control — wall drifts +/-50% here.
 s0-history repo n="100":
     cargo run --release --example s0_history -- {{ repo }} {{ n }}
+
+# S0.1 resolver-accuracy harness (gates each language's Tier-2 resolver). The
+# oracle runs HERE only (D-M1): `go list` for Go. Needs the toolchain + network.
+s0-resolution lang repo:
+    cargo run --release --example s0_resolution -- {{ lang }} {{ repo }}

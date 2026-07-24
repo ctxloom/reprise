@@ -410,3 +410,36 @@ fn multiple_imports_in_one_file_each_produce_their_own_outcome() {
     assert_eq!(out.unresolved_external, 1);
     assert_eq!(out.unresolved_unknown, 1);
 }
+
+// ============================================================================
+// Regression: production sources feed ABSOLUTE file paths, whose components
+// would otherwise fold the whole `/abs/repo` prefix into the module index and
+// every `to`, while `from` kept a leading slash — the same file spelled two
+// ways, invisible across WP7's root-relative layers (§4.2). Both endpoints must
+// come out root-relative.
+// ============================================================================
+#[test]
+fn absolute_file_paths_yield_root_relative_edges() {
+    let root = PathBuf::from("/proj/repo");
+    let facts = vec![
+        FileFacts {
+            file: root.join("pkg/a.py"),
+            imports: vec![import(1, Some("b"), false)], // from . import b (relative)
+            ..FileFacts::default()
+        },
+        FileFacts {
+            file: root.join("pkg/b.py"),
+            ..FileFacts::default()
+        },
+        FileFacts {
+            file: root.join("pkg/__init__.py"),
+            ..FileFacts::default()
+        },
+    ];
+    let out = resolve(&facts, &root);
+    assert_eq!(
+        edges(&out),
+        vec![("pkg/a.py".to_string(), "pkg/b.py".to_string())],
+        "absolute inputs must produce root-relative endpoints"
+    );
+}

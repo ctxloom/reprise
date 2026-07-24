@@ -1,0 +1,190 @@
+//! S0.1 — Tier-2 resolver accuracy against a toolchain oracle (D-M1: the oracle
+//! runs HERE, in a dev-only measurement, never in the shipped binary).
+//!
+//! Precision = correct emitted edges / emitted edges. Recall = correct emitted
+//! edges / oracle edges. Both are computed at the granularity the resolver emits
+//! (§8.1): package→package-dir for Go, so our file→dir edges are aggregated to
+//! their importing package first — comparing file-level edges against a
+//! package-level oracle would be apples-to-oranges. External targets are
+//! excluded from both sides.
+//!
+//! Gate (§8.1): precision >= 0.90 AND recall >= 0.60 ⇒ ship. precision < 0.90 ⇒
+//! the resolver does not ship (false edges manufacture coupling). The gate
+//! decision is the coordinator's (escalation #1); this harness only measures.
+//!
+//! Usage: `just s0-resolution <lang> <repo>`. Go has a full-coverage automated
+//! oracle (`go list`); C and Rust use committed hand-labelled samples (not this
+//! harness); Python's importlib oracle is a sibling mode.
+
+use reprise::config::Config;
+use reprise::lang::Lang;
+use reprise::metrics::{lang as mlang, resolve};
+use reprise::source::{ContentSource, FsSource};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let lang_arg = args.next().expect("usage: s0_resolution <lang> <repo>");
+    let repo = args.next().expect("usage: s0_resolution <lang> <repo>");
+    let root = std::fs::canonicalize(&repo)?;
+    let lang = match lang_arg.as_str() {
+        "go" => Lang::Go,
+        other => anyhow::bail!(
+            "s0_resolution: lang `{other}` has no automated oracle here (C/Rust are sampled, Python is a separate mode)"
+        ),
+    };
+
+    let facts = collect_facts(&root, lang)?;
+    let out = resolve::resolve(lang, &facts, &root);
+    println!("# S0.1 {lang_arg} — {}", root.display());
+    println!(
+        "# our resolver: {} edges, {} unresolved_external, {} unresolved_unknown",
+        out.edges.len(),
+        out.unresolved_external,
+        out.unresolved_unknown
+    );
+
+    // The Go resolver already emits package→package-dir edges, both endpoints
+    // root-relative (a file's directory IS its Go package). So they are already
+    // at the oracle's granularity — take them as-is; do NOT re-aggregate or
+    // canonicalize (canonicalizing a root-relative string against CWD is the bug
+    // that zeroed an earlier run).
+    let ours: BTreeSet<(String, String)> = out
+        .edges
+        .iter()
+        .map(|e| (e.from.clone(), e.to.clone()))
+        .collect();
+
+    // Two oracles: `go list` (production packages only) and `go list -test`
+    // (also test-file imports). Our resolver extracts imports from every file,
+    // including `_test.go`, so the gap between the two oracles is exactly the
+    // test-file question — measured, not inferred.
+    let oracle = go_oracle(&root, false)?;
+    report("go (no -test)", &ours, &oracle);
+    let oracle_test = go_oracle(&root, true)?;
+    report("go -test", &ours, &oracle_test);
+    Ok(())
+}
+
+/// Every file of `lang` under `root`, extracted to Tier-1 facts.
+fn collect_facts(
+    root: &Path,
+    lang: Lang,
+) -> anyhow::Result<Vec<reprise::metrics::facts::FileFacts>> {
+    let cfg = Config::default();
+    let src = FsSource::new(root);
+    let mut facts = Vec::new();
+    for (path, l) in src.files(&cfg)? {
+        if l != lang {
+            continue;
+        }
+        if let Some(text) = src.read(&path) {
+            facts.push(mlang::extract(&path, &text, lang));
+        }
+    }
+    Ok(facts)
+}
+
+/// Go oracle: `go list` gives every package's dir and imports. Intra-repo edges
+/// are (package-dir → imported-package-dir) where BOTH dirs sit under the repo
+/// root (Standard/external packages live in the module cache, excluded). Emitted
+/// root-relative to match our aggregated edges.
+fn go_oracle(root: &Path, with_test: bool) -> anyhow::Result<BTreeSet<(String, String)>> {
+    // TestImports is a separate field; join it in only for the -test oracle so
+    // the difference between the two runs is exactly the test-file edges.
+    let fmt = if with_test {
+        "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}} {{join .TestImports \" \"}}"
+    } else {
+        "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}"
+    };
+    let out = Command::new("go")
+        .arg("-C")
+        .arg(root)
+        .args(["list", "-deps", "-f", fmt, "./..."])
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "go list failed (needs network + a resolvable go.mod): {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+
+    // Pass 1: import-path → dir, for every package go saw.
+    let mut dir_of = std::collections::HashMap::new();
+    for line in text.lines() {
+        let mut f = line.split('\t');
+        if let (Some(ip), Some(dir)) = (f.next(), f.next()) {
+            dir_of.insert(ip.to_string(), PathBuf::from(dir));
+        }
+    }
+    // Pass 2: intra-repo edges only.
+    let mut edges = BTreeSet::new();
+    for line in text.lines() {
+        let mut f = line.split('\t');
+        let (Some(_ip), Some(dir), imports) = (f.next(), f.next(), f.next().unwrap_or("")) else {
+            continue;
+        };
+        let Some(from) = rel(root, Path::new(dir)) else {
+            continue; // package outside the repo (a dependency)
+        };
+        for imp in imports.split_whitespace() {
+            if let Some(idir) = dir_of.get(imp)
+                && let Some(to) = rel(root, idir)
+                && to != from
+            {
+                edges.insert((from.clone(), to));
+            }
+        }
+    }
+    Ok(edges)
+}
+
+fn report(
+    oracle_name: &str,
+    ours: &BTreeSet<(String, String)>,
+    oracle: &BTreeSet<(String, String)>,
+) {
+    let correct = ours.intersection(oracle).count();
+    let precision = ratio(correct, ours.len());
+    let recall = ratio(correct, oracle.len());
+    println!(
+        "# oracle ({oracle_name}): {} edges | ours (package-aggregated): {} | correct: {correct}",
+        oracle.len(),
+        ours.len()
+    );
+    println!("precision = {precision:.3}  (correct / emitted)");
+    println!("recall    = {recall:.3}  (correct / oracle)");
+    let gate = precision >= 0.90 && recall >= 0.60;
+    println!(
+        "GATE precision>=0.90 AND recall>=0.60: {}",
+        if gate {
+            "PASS"
+        } else {
+            "FAIL — escalation #1 (coordinator decides ship/kill)"
+        }
+    );
+    // A few misses each way, to make the number auditable rather than opaque.
+    let fp: Vec<_> = ours.difference(oracle).take(5).collect();
+    let fn_: Vec<_> = oracle.difference(ours).take(5).collect();
+    if !fp.is_empty() {
+        println!("sample false positives (ours, not oracle): {fp:?}");
+    }
+    if !fn_.is_empty() {
+        println!("sample false negatives (oracle, not ours): {fn_:?}");
+    }
+}
+
+fn ratio(num: usize, den: usize) -> f64 {
+    if den == 0 {
+        0.0
+    } else {
+        num as f64 / den as f64
+    }
+}
+
+fn rel(root: &Path, p: &Path) -> Option<String> {
+    let c = std::fs::canonicalize(p).ok()?;
+    Some(c.strip_prefix(root).ok()?.to_string_lossy().into_owned())
+}
