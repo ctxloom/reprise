@@ -1690,14 +1690,20 @@ mod grammar_schema_tests {
     use super::grammar_schema;
     use crate::lang::Lang;
 
-    /// The grammars that have an IR frontend (the increment-5 gate's scope). TS/Kotlin have no
-    /// frontend yet (`docs/SIMILARITY-IR.md` §9 P2), so their grammar surface is not snapshotted
-    /// until their frontends (and tables) exist.
+    /// All 7 [`Lang`] variants — `grammar_schema` is total, and metrics (which has no IR
+    /// frontend requirement, `src/metrics/mod.rs`) needs the surface for every language it
+    /// touches, including TS/Tsx/Kotlin, which have no IR frontend
+    /// (`docs/SIMILARITY-IR.md` §9 P2) and hence no `frontend_table` entry — that gate
+    /// (`conformance_gate_tests`, below) stays scoped to `GATED`, but the grammar-surface
+    /// snapshot itself is language-agnostic and now covers all 7.
     const SNAPSHOTTED: &[(Lang, &str)] = &[
         (Lang::Rust, "grammar-rust.snap"),
         (Lang::Python, "grammar-python.snap"),
         (Lang::Go, "grammar-go.snap"),
         (Lang::C, "grammar-c.snap"),
+        (Lang::TypeScript, "grammar-typescript.snap"),
+        (Lang::Tsx, "grammar-tsx.snap"),
+        (Lang::Kotlin, "grammar-kotlin.snap"),
     ];
 
     /// Snapshot each frontend grammar's named-kind + field surface (increment 4). A grammar-crate

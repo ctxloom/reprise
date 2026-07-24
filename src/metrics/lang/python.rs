@@ -13,6 +13,15 @@ use std::collections::HashSet;
 use std::path::Path;
 use tree_sitter::Node;
 
+#[path = "python_imports.rs"]
+mod imports;
+
+// Registered-now/consumed-later (the same pattern as `frontend::grammar_schema`):
+// the only reader is the `#[cfg(test)]` conformance gate in
+// `python_imports.test.rs`, so this re-export is dead in the plain library build.
+#[allow(unused_imports)]
+pub(crate) use imports::{REFERENCED_FIELDS, REFERENCED_KINDS};
+
 pub fn extract(path: &Path, src: &str) -> FileFacts {
     let mut parser = tree_sitter::Parser::new();
     let facts = FileFacts {
@@ -31,10 +40,11 @@ pub fn extract(path: &Path, src: &str) -> FileFacts {
 
     let mut containers = Vec::new();
     collect_classes(tree.root_node(), src, &mut containers);
-    FileFacts {
+    let facts = FileFacts {
         containers,
         ..facts
-    }
+    };
+    imports::fill(tree.root_node(), src, facts)
 }
 
 fn collect_classes(node: Node, src: &str, out: &mut Vec<ContainerFact>) {
@@ -241,3 +251,7 @@ fn text<'a>(node: Node, src: &'a str) -> &'a str {
 #[cfg(test)]
 #[path = "python.test.rs"]
 mod python_tests;
+
+#[cfg(test)]
+#[path = "python_imports.test.rs"]
+mod python_imports_tests;

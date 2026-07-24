@@ -16,10 +16,47 @@
 //! Kotlin's bare-identifier table), traded for staying buildless and
 //! resolution-free.
 
-use crate::metrics::facts::{ContainerFact, ContainerKind, FileFacts, MethodFact};
+use crate::metrics::facts::{
+    CInclude, ContainerFact, ContainerKind, FileFacts, ImportDetail, ImportFact, MethodFact,
+};
 use std::collections::HashSet;
 use std::path::Path;
 use tree_sitter::Node;
+
+/// Every CST node kind `c.rs` matches on, by string. Licenses this table
+/// against the linked grammar's reflection surface — see
+/// `c_imports.test.rs`'s `referenced_constructs_exist_in_the_linked_grammar`.
+/// Registered-now/consumed-later (the `frontend::grammar_schema` pattern): the
+/// only reader is that `#[cfg(test)]` gate, so this is dead in the plain
+/// library build.
+#[allow(dead_code)]
+pub(crate) const REFERENCED_KINDS: &[&str] = &[
+    "function_definition",
+    "declaration",
+    "storage_class_specifier",
+    "identifier",
+    "init_declarator",
+    "pointer_declarator",
+    "array_declarator",
+    "function_declarator",
+    "parenthesized_declarator",
+    "parameter_declaration",
+    "call_expression",
+    "preproc_include",
+    "string_literal",
+    "system_lib_string",
+];
+
+/// Every field name `c.rs` reads via `child_by_field_name`. Same gate.
+#[allow(dead_code)]
+pub(crate) const REFERENCED_FIELDS: &[&str] = &[
+    "declarator",
+    "body",
+    "parameters",
+    "function",
+    "arguments",
+    "path",
+];
 
 pub fn extract(path: &Path, src: &str) -> FileFacts {
     let mut parser = tree_sitter::Parser::new();
@@ -99,10 +136,72 @@ pub fn extract(path: &Path, src: &str) -> FileFacts {
         methods,
         declared_fields: static_names,
     };
+
+    let mut imports = Vec::new();
+    collect_includes(tree.root_node(), src, &mut imports);
+
     FileFacts {
         containers: vec![container],
+        imports,
         ..facts
     }
+}
+
+/// Walk the whole tree collecting `#include` sites (spec §7.3). Includes
+/// nested under a preprocessor conditional are captured AS-IS, on every
+/// branch — buildless means `#if`/`#ifdef` is never evaluated (D44), so a
+/// generic, unconditional recursion is correct here (no special-casing like
+/// `collect_top_level`'s function-body skip is needed: an `#include` never
+/// hides usefully inside a function body the way a `static` local does).
+fn collect_includes(node: Node, src: &str, out: &mut Vec<ImportFact>) {
+    if node.kind() == "preproc_include"
+        && let Some(path_node) = node.child_by_field_name("path")
+    {
+        let raw = text(path_node, src);
+        let form = match path_node.kind() {
+            "string_literal" => CInclude::Quoted(strip_delimiters(raw)),
+            "system_lib_string" => CInclude::System(strip_delimiters(raw)),
+            // `identifier` (a bare macro name) or `call_expression` (a
+            // function-like-macro-built path) — never expanded (D44).
+            _ => CInclude::Computed,
+        };
+        out.push(ImportFact {
+            span: preproc_line_span(node),
+            detail: ImportDetail::C { form },
+        });
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_includes(child, src, out);
+    }
+}
+
+/// A `preproc_include`'s span, trimmed of the trailing-newline row the
+/// grammar folds into the directive node itself: unlike ordinary statement
+/// nodes (`;`-terminated), a preprocessor directive's terminator IS the
+/// newline, so `end_position()` normally lands at column 0 of the FOLLOWING
+/// line — without this trim, a single-line `#include` would misreport as
+/// spanning two lines. The one case with no newline to consume is a file
+/// that ends immediately after the include with no trailing `\n`: there
+/// `end_position()` lands mid-line (nonzero column) on the SAME row as
+/// `start`, and no trim is needed or applied.
+fn preproc_line_span(node: Node) -> (u32, u32) {
+    let start = node.start_position().row as u32 + 1;
+    let end_pos = node.end_position();
+    let end = if end_pos.column == 0 {
+        end_pos.row as u32
+    } else {
+        end_pos.row as u32 + 1
+    };
+    (start, end)
+}
+
+/// Strip the one-char delimiter on each side: `"x.h"` -> `x.h`,
+/// `<x.h>` -> `x.h`.
+fn strip_delimiters(s: &str) -> String {
+    let s = s.strip_prefix(['"', '<']).unwrap_or(s);
+    let s = s.strip_suffix(['"', '>']).unwrap_or(s);
+    s.to_string()
 }
 
 /// Collect file-scope `static` declarations and function definitions.
@@ -298,3 +397,7 @@ fn text<'a>(node: Node, src: &'a str) -> &'a str {
 #[cfg(test)]
 #[path = "c.test.rs"]
 mod c_tests;
+
+#[cfg(test)]
+#[path = "c_imports.test.rs"]
+mod c_imports_tests;
