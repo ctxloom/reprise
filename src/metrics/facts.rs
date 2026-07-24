@@ -31,6 +31,11 @@ pub struct FileFacts {
     /// rather than as a perfect score.
     pub abstract_types: u32,
     pub concrete_types: u32,
+    /// Count of `importlib`/`__import__` CALL spellings found in the file
+    /// (Python only, §7.3) — a per-file counter feeding the declared
+    /// undercount on dynamically-resolved imports, which the raw
+    /// [`ImportFact`] list can never see. Every other language leaves this 0.
+    pub dynamic_import_sites: u32,
 }
 
 /// One import/use/include site, UNRESOLVED. Resolution is per-language (WP4).
@@ -133,4 +138,30 @@ pub struct MetricsStats {
     /// Import the resolver should have resolved and could not: the resolver's
     /// own error term, deliberately a separate counter from the above.
     pub unresolved_unknown: u32,
+}
+
+/// The WP3 conformance gate every wave-1 extractor's colocated test calls:
+/// the referenced constructs (`REFERENCED_KINDS`/`REFERENCED_FIELDS`, one
+/// table per `lang/*.rs`) that no longer exist in `lang`'s *actually linked*
+/// tree-sitter grammar. Mirrors `frontend::dead_references` (same reflection
+/// contract — `id_for_node_kind(_, named = true)` / `field_id_for_name`) but
+/// checks the metrics extractors' own tables instead of the IR frontend's
+/// dispatch table, so a grammar bump that renames or drops a kind an
+/// extractor matches on turns into a loud, localized test failure instead of
+/// a silently-dead match arm. Empty result ⇒ conformant.
+#[cfg(test)]
+pub(crate) fn dead_references(lang: Lang, kinds: &[&str], fields: &[&str]) -> Vec<String> {
+    let language = lang.ts_language();
+    let mut dead = Vec::new();
+    for &k in kinds {
+        if language.id_for_node_kind(k, true) == 0 {
+            dead.push(format!("node-kind {k:?}"));
+        }
+    }
+    for &f in fields {
+        if language.field_id_for_name(f).is_none() {
+            dead.push(format!("field {f:?}"));
+        }
+    }
+    dead
 }
