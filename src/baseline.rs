@@ -168,7 +168,7 @@ fn explicit_or_pinned(explicit: Option<&str>, cfg: &crate::Config) -> Option<Str
 /// then falls back to `HEAD`.
 fn merge_base_with_default(root: &Path) -> Option<String> {
     let default = default_branch(root)?;
-    let sha = git_stdout(root, &["merge-base", "HEAD", &default])?;
+    let sha = crate::vcs::git_stdout(root, &["merge-base", "HEAD", &default])?;
     let sha = sha.trim();
     (!sha.is_empty()).then(|| sha.to_string())
 }
@@ -177,7 +177,7 @@ fn merge_base_with_default(root: &Path) -> Option<String> {
 /// (`origin/HEAD` → e.g. `origin/main`), else the first common branch that
 /// actually exists.
 fn default_branch(root: &Path) -> Option<String> {
-    if let Some(sym) = git_stdout(
+    if let Some(sym) = crate::vcs::git_stdout(
         root,
         &[
             "symbolic-ref",
@@ -193,20 +193,10 @@ fn default_branch(root: &Path) -> Option<String> {
     }
     ["origin/main", "origin/master", "main", "master"]
         .into_iter()
-        .find(|cand| git_stdout(root, &["rev-parse", "--verify", "--quiet", cand]).is_some())
+        .find(|cand| {
+            crate::vcs::git_stdout(root, &["rev-parse", "--verify", "--quiet", cand]).is_some()
+        })
         .map(String::from)
-}
-
-/// Stdout of a git subcommand in `root` on a clean exit, else `None`. Never
-/// panics: a missing git binary is just `None`. Spawns through
-/// [`crate::check::git_cmd`], which scrubs the hook-injected git env — an
-/// inherited `GIT_INDEX_FILE` points a child at the CALLER's index (a
-/// pre-commit hook's), not at `root`.
-fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::check::git_cmd(root).args(args).output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]

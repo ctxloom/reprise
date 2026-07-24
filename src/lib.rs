@@ -33,6 +33,7 @@ pub mod stream;
 pub(crate) mod test_utils;
 pub mod tree;
 pub mod unit;
+pub mod vcs;
 pub mod walk;
 
 pub use config::Config;
