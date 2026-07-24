@@ -23,6 +23,11 @@ pub mod python;
 pub mod rust;
 pub mod typescript;
 
+pub mod c_resolve;
+pub mod go_resolve;
+pub mod python_resolve;
+pub mod rust_resolve;
+
 /// Whether metrics extraction covers `lang`. Wave-2 languages parse fine but
 /// yield no facts yet; callers must count them as unsupported rather than
 /// treating an empty `FileFacts` as a measured result.
