@@ -31,8 +31,9 @@ fn main() -> anyhow::Result<()> {
     let root = std::fs::canonicalize(&repo)?;
     let lang = match lang_arg.as_str() {
         "go" => Lang::Go,
+        "python" => Lang::Python,
         other => anyhow::bail!(
-            "s0_resolution: lang `{other}` has no automated oracle here (C/Rust are sampled, Python is a separate mode)"
+            "s0_resolution: lang `{other}` has no automated oracle here (C/Rust are sampled)"
         ),
     };
 
@@ -46,26 +47,49 @@ fn main() -> anyhow::Result<()> {
         out.unresolved_unknown
     );
 
-    // The Go resolver already emits package→package-dir edges, both endpoints
-    // root-relative (a file's directory IS its Go package). So they are already
-    // at the oracle's granularity — take them as-is; do NOT re-aggregate or
-    // canonicalize (canonicalizing a root-relative string against CWD is the bug
-    // that zeroed an earlier run).
+    // Every resolver already emits endpoints in the canonical root-relative form
+    // (§4.2) — Go as package→package-dir, Python as file→file. Take them as-is;
+    // do NOT re-aggregate or canonicalize (canonicalizing a root-relative string
+    // against CWD is the bug that zeroed an earlier run).
     let ours: BTreeSet<(String, String)> = out
         .edges
         .iter()
         .map(|e| (e.from.clone(), e.to.clone()))
         .collect();
 
-    // Two oracles: `go list` (production packages only) and `go list -test`
-    // (also test-file imports). Our resolver extracts imports from every file,
-    // including `_test.go`, so the gap between the two oracles is exactly the
-    // test-file question — measured, not inferred.
-    let oracle = go_oracle(&root, false)?;
-    report("go (no -test)", &ours, &oracle);
-    let oracle_test = go_oracle(&root, true)?;
-    report("go -test", &ours, &oracle_test);
+    match lang {
+        Lang::Go => {
+            // Two oracles: `go list` (production only) and `go list -test`. Our
+            // resolver extracts from every file including `_test.go`, so the gap
+            // between them is exactly the test-file question — measured.
+            report("go (no -test)", &ours, &go_oracle(&root, false)?);
+            report("go -test", &ours, &go_oracle(&root, true)?);
+        }
+        Lang::Python => report("python (importlib)", &ours, &python_oracle(&root)?),
+        _ => unreachable!(),
+    }
     Ok(())
+}
+
+/// Python oracle: `examples/py_import_oracle.py` resolves every intra-repo
+/// import to a file via stdlib path arithmetic (never importing corpus code),
+/// emitting root-relative `from<TAB>to` edges — the same file→file granularity
+/// our resolver emits.
+fn python_oracle(root: &Path) -> anyhow::Result<BTreeSet<(String, String)>> {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/py_import_oracle.py");
+    let out = Command::new("python3").arg(script).arg(root).output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "python oracle failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (a, b) = l.split_once('\t')?;
+            Some((a.to_string(), b.to_string()))
+        })
+        .collect())
 }
 
 /// Every file of `lang` under `root`, extracted to Tier-1 facts.
