@@ -300,6 +300,77 @@ fn star_import_resolves_the_same_target_as_a_named_import() {
     );
 }
 
+#[test]
+fn absolute_import_resolves_through_a_root_discovered_by_climbing_an_init_only_package() {
+    // "lib" is neither the scan root nor "src/" — the ONLY way it becomes a
+    // search root is the climbing walk up "lib/emptypkg"'s OWN `__init__.py`
+    // chain (`emptypkg` has no sibling module, just the init file, so a
+    // filter bug that mis-scopes "is this dir a package" can't hide behind a
+    // sibling module file coincidentally landing in the same directory).
+    let dir = tempfile::TempDir::new().unwrap();
+    for f in ["lib/emptypkg/__init__.py", "consumer.py"] {
+        touch(dir.path(), f);
+    }
+    let facts = vec![
+        file_with("lib/emptypkg/__init__.py", vec![]),
+        file_with("consumer.py", vec![import(0, Some("emptypkg"), false)]),
+    ];
+    let out = resolve(&facts, dir.path());
+    assert_eq!(
+        edges(&out),
+        vec![(
+            "consumer.py".to_string(),
+            "lib/emptypkg/__init__.py".to_string()
+        )]
+    );
+    assert_eq!(out.unresolved_external, 0);
+}
+
+#[test]
+fn absolute_import_under_a_pure_src_layout_with_no_package_chain_still_resolves() {
+    // Every file lives under "src/", but there is no `__init__.py` anywhere,
+    // so the climbing walk contributes nothing — this exercises the
+    // EXPLICIT "add src/ as a root when present" rule on its own, not masked
+    // by climbing discovering the same root through a package chain.
+    let dir = tempfile::TempDir::new().unwrap();
+    for f in ["src/util.py", "src/main.py"] {
+        touch(dir.path(), f);
+    }
+    let facts = vec![
+        file_with("src/util.py", vec![]),
+        file_with("src/main.py", vec![import(0, Some("util"), false)]),
+    ];
+    let out = resolve(&facts, dir.path());
+    assert_eq!(
+        edges(&out),
+        vec![("src/main.py".to_string(), "src/util.py".to_string())]
+    );
+    assert_eq!(out.unresolved_external, 0);
+}
+
+#[test]
+fn relative_import_climbing_exactly_to_the_scan_root_still_resolves() {
+    // dir("top/mid/leaf.py") has exactly 2 components; a level-3 import
+    // climbs exactly 2 (climb == dir.len()), landing precisely AT the scan
+    // root rather than past it. That boundary must still resolve — only a
+    // climb that OVERSHOOTS the root (climb > dir.len()) is
+    // `unresolved_unknown`.
+    let dir = tempfile::TempDir::new().unwrap();
+    for f in ["top/mid/leaf.py", "rootmod.py"] {
+        touch(dir.path(), f);
+    }
+    let facts = vec![
+        file_with("rootmod.py", vec![]),
+        file_with("top/mid/leaf.py", vec![import(3, Some("rootmod"), false)]),
+    ];
+    let out = resolve(&facts, dir.path());
+    assert_eq!(
+        edges(&out),
+        vec![("top/mid/leaf.py".to_string(), "rootmod.py".to_string())]
+    );
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
 // --- Aggregate / non-resolution invariants ----------------------------------
 
 #[test]
