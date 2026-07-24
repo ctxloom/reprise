@@ -24,7 +24,7 @@
 //! Usage: `just s0-history <full-history-clone> <N>` (default N=100).
 
 use reprise::config::Config;
-use reprise::source::{GitRev, GitSource};
+use reprise::source::{BlobMemo, GitRev, GitSource};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -94,6 +94,20 @@ fn main() -> anyhow::Result<()> {
     let _ = time_walk(root, &commits, &cfg)?; // prime any residual, discard
     let warm = time_walk(root, &commits, &cfg)?;
 
+    // OID-memoized warm walk: one BlobMemo shared across the walk, so each
+    // distinct blob is catted once. This is the escalation-#2b variant the
+    // per-commit-snapshot gate is re-measured against.
+    let (warm_oid, cats, resident) = time_walk_memoized(root, &commits, &cfg)?;
+
+    // The HONEST per-commit cost for WP6: metrics-facts extraction (Tier-1
+    // facts), not the heavier corpus_units clone pipeline the walks above use as
+    // a proxy. Same OID-memoized GitSource; the difference is what runs per file.
+    let facts_walk = time_walk_metrics_facts(root, &commits, &cfg, false)?;
+    // The same walk WITH a content-keyed facts memo (the plan's §4.5 blob-OID
+    // facts memo, keyed here by content hash — identical content ⇒ identical
+    // facts). This is what WP6 must actually do; the delta is the whole point.
+    let facts_memo_walk = time_walk_metrics_facts(root, &commits, &cfg, true)?;
+
     clear_cache(root);
     let control_cold_c = time_single_scan(root, &newest, &cfg)?;
 
@@ -108,25 +122,58 @@ fn main() -> anyhow::Result<()> {
         "  control single COLD scan (median of 3): {:>8.1?}  (drift check: {:.1?} / {:.1?} / {:.1?})",
         control, control_cold_a.wall, control_cold_b.wall, control_cold_c.wall
     );
-    report_walk("cold walk", &cold, n, control);
-    report_walk("warm walk", &warm, n, control);
+    report_walk("cold walk        ", &cold, n, control);
+    report_walk("warm walk        ", &warm, n, control);
+    report_walk("warm walk (OID)  ", &warm_oid, n, control);
+    println!(
+        "    OID memo: {cats} distinct blobs catted over the walk (naive would re-cat every commit); {resident} resident at end"
+    );
+    report_walk("metrics facts    ", &facts_walk, n, control);
+    report_walk("metrics facts memo", &facts_memo_walk, n, control);
 
     let warm_git_share = warm.git.as_secs_f64() / warm.wall.as_secs_f64();
     let warm_ratio = warm.wall.as_secs_f64() / control.as_secs_f64();
     let hit_rate = warm.cache_hits as f64 / (warm.cache_hits + warm.cache_misses).max(1) as f64;
 
+    let warm_oid_ratio = warm_oid.wall.as_secs_f64() / control.as_secs_f64();
+    let warm_oid_git_share = warm_oid.git.as_secs_f64() / warm_oid.wall.as_secs_f64();
+
     println!("\n## Gate verdicts");
     verdict(
-        "S0.2 per-commit-snapshots gate (warm walk / single cold scan < 20x)",
+        "S0.2 per-commit gate, NAIVE walk (warm / single cold scan < 20x)",
         warm_ratio,
         20.0,
         Cmp::Below,
     );
     verdict(
-        "S0.2 OID-aware-GitSource trigger (warm git-plumbing share >= 20%)",
+        "S0.2 per-commit gate, OID walk (warm-OID / single cold scan < 20x)",
+        warm_oid_ratio,
+        20.0,
+        Cmp::Below,
+    );
+    let facts_ratio = facts_walk.wall.as_secs_f64() / control.as_secs_f64();
+    verdict(
+        "S0.2 per-commit gate, REAL WP6 cost, NO facts memo (< 20x)",
+        facts_ratio,
+        20.0,
+        Cmp::Below,
+    );
+    let facts_memo_ratio = facts_memo_walk.wall.as_secs_f64() / control.as_secs_f64();
+    verdict(
+        "S0.2 per-commit gate, REAL WP6 cost, WITH §4.5 facts memo (< 20x)",
+        facts_memo_ratio,
+        20.0,
+        Cmp::Below,
+    );
+    verdict(
+        "S0.2 OID-aware-GitSource trigger, NAIVE (git-plumbing share >= 20%)",
         warm_git_share * 100.0,
         20.0,
         Cmp::AtOrAbove,
+    );
+    println!(
+        "  after OID memo, git-plumbing share drops to {:.1}%  (the trigger's target)",
+        warm_oid_git_share * 100.0
     );
     println!(
         "  adjacent-commit cache hit rate (warm): {:.1}%  (EXPECTATION: high — most files unchanged commit-to-commit)",
@@ -180,6 +227,93 @@ fn time_walk(root: &Path, commits: &[String], cfg: &Config) -> anyhow::Result<Wa
     })
 }
 
+/// Warm walk sharing ONE `BlobMemo` across every commit, so each distinct blob
+/// is catted once. Returns the timing plus (distinct blobs catted, blobs
+/// resident at end) — the memory cost of the memo, reported so the win is not
+/// bought with an unbounded cache nobody measured.
+fn time_walk_memoized(
+    root: &Path,
+    commits: &[String],
+    cfg: &Config,
+) -> anyhow::Result<(WalkTiming, usize, usize)> {
+    let mut memo = BlobMemo::default();
+    let mut git = Duration::ZERO;
+    let mut extract = Duration::ZERO;
+    let mut cache_hits = 0;
+    let mut cache_misses = 0;
+    let wall_start = Instant::now();
+    for c in commits {
+        let t = Instant::now();
+        let src = GitSource::new_memoized(root, GitRev::Ref(c.clone()), cfg, &mut memo)?;
+        git += t.elapsed();
+
+        let t = Instant::now();
+        let corpus = reprise::corpus_units_from(&src, cfg)?;
+        extract += t.elapsed();
+        cache_hits += corpus.stats.cache_hits;
+        cache_misses += corpus.stats.cache_misses;
+    }
+    let timing = WalkTiming {
+        wall: wall_start.elapsed(),
+        git,
+        extract,
+        cache_hits,
+        cache_misses,
+    };
+    Ok((timing, memo.cat_count, memo.len()))
+}
+
+/// The real WP6 per-commit cost: metrics-facts extraction over each commit's
+/// tree, via the OID-memoized GitSource. This runs `metrics::lang::extract` (the
+/// Tier-1 fact pass) per file — NOT the clone-unit pipeline — which is what a
+/// per-commit metric snapshot actually pays. No per-file FileUnits cache is
+/// involved (metrics facts are a separate, lighter CST pass), so this is a cold
+/// cost every commit; the `hits`/`misses` fields are left zero.
+fn time_walk_metrics_facts(
+    root: &Path,
+    commits: &[String],
+    cfg: &Config,
+    facts_memo: bool,
+) -> anyhow::Result<WalkTiming> {
+    use reprise::source::ContentSource;
+    use std::collections::HashSet;
+    use xxhash_rust::xxh3::xxh3_64;
+    let mut memo = BlobMemo::default();
+    let mut facts_seen: HashSet<u64> = HashSet::new();
+    let mut git = Duration::ZERO;
+    let mut extract = Duration::ZERO;
+    let (mut hits, mut misses) = (0usize, 0usize);
+    let wall_start = Instant::now();
+    for c in commits {
+        let t = Instant::now();
+        let src = GitSource::new_memoized(root, GitRev::Ref(c.clone()), cfg, &mut memo)?;
+        git += t.elapsed();
+
+        let t = Instant::now();
+        for (path, lang) in src.files(cfg)? {
+            if let Some(text) = src.read(&path) {
+                // Content hash stands in for the blob OID here: identical content
+                // ⇒ identical facts, so a repeat is a memo hit and the extraction
+                // is skipped — which is exactly what a WP6 OID→facts memo buys.
+                if facts_memo && !facts_seen.insert(xxh3_64(text.as_bytes())) {
+                    hits += 1;
+                    continue;
+                }
+                misses += 1;
+                let _ = reprise::metrics::lang::extract(&path, &text, lang);
+            }
+        }
+        extract += t.elapsed();
+    }
+    Ok(WalkTiming {
+        wall: wall_start.elapsed(),
+        git,
+        extract,
+        cache_hits: hits,
+        cache_misses: misses,
+    })
+}
+
 fn time_single_scan(root: &Path, commit: &str, cfg: &Config) -> anyhow::Result<ScanTiming> {
     let t = Instant::now();
     let src = GitSource::new(root, GitRev::Ref(commit.to_string()), cfg)?;
@@ -207,12 +341,15 @@ enum Cmp {
 }
 
 fn verdict(name: &str, value: f64, threshold: f64, cmp: Cmp) {
-    let pass = match cmp {
-        Cmp::Below => value < threshold,
-        Cmp::AtOrAbove => value >= threshold,
+    // A gate (Cmp::Below) reads PASS/FAIL; a trigger (Cmp::AtOrAbove) reads
+    // FIRES/clear. Same comparison, but the two mean opposite things to a reader.
+    let mark = match cmp {
+        Cmp::Below if value < threshold => "PASS",
+        Cmp::Below => "FAIL",
+        Cmp::AtOrAbove if value >= threshold => "FIRES",
+        Cmp::AtOrAbove => "clear",
     };
-    let mark = if pass { "TRIGGERS" } else { "clear" };
-    println!("  [{mark:>8}] {name}: {value:.2} vs {threshold:.0}");
+    println!("  [{mark:>5}] {name}: {value:.2} vs {threshold:.0}");
 }
 
 fn median3(a: Duration, b: Duration, c: Duration) -> Duration {

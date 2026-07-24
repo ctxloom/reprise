@@ -22,10 +22,11 @@
 use crate::config::Config;
 use crate::lang::Lang;
 use crate::walk;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 /// The two places file content enters a scan: enumeration and read. Every
 /// consumer of source text goes through one of them, so an implementation of
@@ -99,8 +100,62 @@ pub struct GitSource {
 /// filesystem walk never yields those as source files, and neither do we.
 const REGULAR_MODES: [&str; 2] = ["100644", "100755"];
 
+/// Blob text keyed by git OID, so a historical walk cats each distinct blob
+/// **once** instead of re-reading unchanged files every commit. The OID from
+/// `ls-tree` is git's own content hash, so an unchanged file is known unchanged
+/// without reading a byte of it — which is the entire cost the S0.2 measurement
+/// found dominating a warm per-commit scan (git-plumbing 36% of wall at a 100%
+/// extraction-cache hit rate: the content was being re-catted only to rehash it).
+///
+/// Memory-only; SIGKILL leaves nothing (this module's doctrine — a report-only
+/// tool must not depend on cleanup that an OOM-kill skips). Memory is bounded by
+/// the caller's retention: a walk that calls [`BlobMemo::retain_only`] with the
+/// current commit's OIDs after each step keeps ~one tree resident, not the whole
+/// history's distinct blob versions. A `None` entry records a known-non-UTF-8
+/// blob so it is never re-catted just to rediscover it is binary.
+#[derive(Default)]
+pub struct BlobMemo {
+    by_oid: HashMap<String, Option<Arc<str>>>,
+    /// Distinct blobs actually catted (instrumentation for S0.2 re-gating).
+    pub cat_count: usize,
+}
+
+impl BlobMemo {
+    /// Distinct OIDs currently resident.
+    pub fn len(&self) -> usize {
+        self.by_oid.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_oid.is_empty()
+    }
+
+    /// Drop every memoized blob whose OID is not in `keep`. A walk passes the
+    /// current commit's OID set to bound resident memory to ~one tree.
+    pub fn retain_only(&mut self, keep: &HashSet<String>) {
+        self.by_oid.retain(|oid, _| keep.contains(oid));
+    }
+}
+
 impl GitSource {
     pub fn new(root: &Path, rev: GitRev, config: &Config) -> anyhow::Result<Self> {
+        // A fresh, unshared memo reproduces the pre-memo behaviour exactly: every
+        // blob of this one tree is catted, nothing is carried anywhere.
+        let mut memo = BlobMemo::default();
+        Self::new_memoized(root, rev, config, &mut memo)
+    }
+
+    /// Construct against a shared [`BlobMemo`]. For a single commit this is
+    /// identical to [`GitSource::new`]; across a walk sharing one memo, only the
+    /// blobs whose OID changed since a previously-seen commit are catted. The
+    /// resulting `blobs` are BYTE-IDENTICAL to a fresh construction regardless of
+    /// memo state — the memo is a performance shortcut, never a semantic one.
+    pub fn new_memoized(
+        root: &Path,
+        rev: GitRev,
+        config: &Config,
+        memo: &mut BlobMemo,
+    ) -> anyhow::Result<Self> {
         let entries = list_entries(root, &rev)?;
         let overrides = walk::exclude_overrides(root, config)?;
 
@@ -113,13 +168,29 @@ impl GitSource {
             .filter(|(rel, _)| !overrides.matched(rel, false).is_ignore())
             .collect();
 
-        let texts = cat_blobs(root, wanted.iter().map(|(_, sha)| sha.as_str()))?;
+        // Cat only OIDs the memo has never seen, deduplicated (two paths can
+        // share one blob). Everything else is served from the memo.
+        let mut fresh: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (_, oid) in &wanted {
+            if !memo.by_oid.contains_key(oid) && seen.insert(oid.as_str()) {
+                fresh.push(oid.as_str());
+            }
+        }
+        let texts = cat_blobs(root, fresh.iter().copied())?;
+        for (oid, text) in fresh.iter().zip(texts) {
+            memo.by_oid
+                .insert((*oid).to_string(), text.map(|t| Arc::from(t.as_str())));
+            memo.cat_count += 1;
+        }
 
         let mut blobs = HashMap::new();
-        for ((rel, _), text) in wanted.into_iter().zip(texts) {
-            // A non-UTF-8 blob is unreadable, exactly as it is on the fs path.
-            if let Some(text) = text {
-                blobs.insert(root.join(rel), text);
+        for (rel, oid) in &wanted {
+            // Present by construction: every wanted OID was either already in the
+            // memo or just inserted above. A `None` value is a non-UTF-8 blob,
+            // unreadable exactly as it is on the filesystem path — skipped.
+            if let Some(Some(text)) = memo.by_oid.get(oid) {
+                blobs.insert(root.join(rel), text.to_string());
             }
         }
         Ok(GitSource {
@@ -264,3 +335,7 @@ fn cat_blobs<'a>(
     }
     Ok(texts)
 }
+
+#[cfg(test)]
+#[path = "source.test.rs"]
+mod source_tests;
