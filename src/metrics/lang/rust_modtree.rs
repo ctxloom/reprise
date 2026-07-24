@@ -162,8 +162,8 @@ impl ModTree {
         // walked (`crate::a::Foo` walks only "a"; `crate::Foo` walks
         // nothing at all — target is the prefix position itself).
         // `saturating_sub` also covers the empty-`rest` case (a bare
-        // `crate`/`self`/fully-consumed `super::super` path) without a
-        // separate branch: 0.saturating_sub(1) == 0.
+        // `crate`/`self` path with nothing after it) without a separate
+        // branch: 0.saturating_sub(1) == 0.
         let walk_len = if walk_all {
             rest.len()
         } else {

@@ -184,6 +184,142 @@ fn pub_use_reexport_chain_is_followed_to_the_true_origin_file() {
     assert_eq!(out.unresolved_unknown, 0);
 }
 
+// The depth cap (locked algorithm: "depth cap of 8"): a chain of 8
+// `pub use self::gN::Target;` hops (g0 through g7, each missing "Target"
+// literally and falling back to the next) succeeds, landing at g8 —
+// itself one hop short of a REAL `Target` reachable via a 9th hop (g8's
+// own `pub use self::g9::Target;`, with g9 declaring `mod Target;` for
+// real). The cap must refuse that 9th hop, so `consumer.rs`'s query stays
+// `unresolved_unknown` — never a guessed edge to `g9/Target.rs`.
+#[test]
+fn pub_use_reexport_chain_deeper_than_the_depth_cap_fails_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // Each non-root file's OWN submodule lives in a SUBDIRECTORY named
+    // after its own stem (§ rust_modtree.rs's `submodule_dir`), so a
+    // 9-deep `mod` chain nests 9 directories deep — build the dir prefix
+    // incrementally rather than hand-writing every path.
+    let mut fixture: Vec<(String, String)> = vec![(
+        "src/lib.rs".to_string(),
+        "mod g0;\nmod consumer;\n".to_string(),
+    )];
+    let mut dir = "src".to_string();
+    // g0..g7: each hop is one `Target` miss followed by a fallback to the
+    // next file's `Target` — 8 hops, exactly at the cap.
+    for k in 0..8u32 {
+        fixture.push((
+            format!("{dir}/g{k}.rs"),
+            format!(
+                "mod g{next};\npub use self::g{next}::Target;\n",
+                next = k + 1
+            ),
+        ));
+        dir = format!("{dir}/g{k}");
+    }
+    // g8 also re-exports onward (a 9th hop, refused by the cap) to a REAL
+    // target at g9 — real enough that an uncapped walk (the mutant this
+    // guards against) would actually find it.
+    fixture.push((
+        format!("{dir}/g8.rs"),
+        "mod g9;\npub use self::g9::Target;\n".to_string(),
+    ));
+    dir = format!("{dir}/g8");
+    fixture.push((format!("{dir}/g9.rs"), "mod Target;\n".to_string()));
+    let leaf = format!("{dir}/g9/Target.rs");
+    fixture.push((leaf.clone(), "pub struct Leaf;\n".to_string()));
+    fixture.push((
+        "src/consumer.rs".to_string(),
+        "use crate::g0::Target::Something;\n".to_string(),
+    ));
+
+    let borrowed: Vec<(&str, &str)> = fixture
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let facts = crate_facts(root, &borrowed);
+
+    let out = resolve(&facts, root);
+
+    assert!(
+        !out.edges.iter().any(|e| e.from == "src/consumer.rs"),
+        "the depth cap must refuse the 9th hop, not guess consumer.rs a path to {leaf}: {:?}",
+        out.edges
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 1);
+}
+
+// A PRIVATE (non-`pub`) `use` must never become a re-export candidate —
+// only a `pub use` is visible to another module's failed lookup. `Real`
+// exercises this: `private.rs`'s own private `use crate::real::Marker;`
+// must not leak into `private.rs`'s re-export table, so `consumer.rs`
+// looking up `Marker` through `private` stays unresolved rather than
+// guessing its way to `real/Marker.rs`.
+#[test]
+fn a_private_use_never_becomes_a_reexport_candidate_for_another_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let facts = crate_facts(
+        root,
+        &[
+            ("src/lib.rs", "mod private;\nmod real;\nmod consumer;\n"),
+            ("src/private.rs", "use crate::real::Marker;\n"),
+            ("src/real.rs", "mod Marker;\n"),
+            ("src/real/Marker.rs", "pub struct Item;\n"),
+            (
+                "src/consumer.rs",
+                "use crate::private::Marker::Something;\n",
+            ),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[
+            ("src/lib.rs", "src/consumer.rs"),
+            ("src/lib.rs", "src/private.rs"),
+            ("src/lib.rs", "src/real.rs"),
+            ("src/private.rs", "src/real.rs"),
+            ("src/real.rs", "src/real/Marker.rs"),
+        ]),
+        "a private use must never leak as a re-export candidate"
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 1);
+}
+
+// A false bare-segment "mod candidate" match must never leak into
+// resolving a DIFFERENT fact's middle segment. `f.rs`'s own external
+// `use foo::Bar;` must never populate `f.rs`'s children table with "foo"
+// just because a file happens to exist at the position a real `mod foo;`
+// would occupy — `use self::foo::Marker;` in the same file must stay
+// unresolved, not resolve to that coincidentally-named file.
+#[test]
+fn a_multi_segment_use_never_populates_the_bare_mod_candidate_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let facts = crate_facts(
+        root,
+        &[
+            ("src/lib.rs", "mod f;\n"),
+            ("src/f.rs", "use foo::Bar;\nuse self::foo::Marker;\n"),
+            ("src/f/foo.rs", "pub struct Real;\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[("src/lib.rs", "src/f.rs")]),
+        "foo::Bar must never masquerade as a mod-declaration candidate"
+    );
+    assert_eq!(out.unresolved_external, 1);
+    assert_eq!(out.unresolved_unknown, 1);
+}
+
 #[test]
 fn glob_import_resolves_to_the_globbed_module_file() {
     let dir = tempfile::tempdir().expect("tempdir");

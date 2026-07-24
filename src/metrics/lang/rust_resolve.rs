@@ -74,6 +74,18 @@
 //!   x;` is treated as always-external (2018+ rule); both corpus targets and
 //!   this crate itself are 2018+, so this is stated, not measured against
 //!   2015 code.
+//! - **`tests/*.rs` integration-test binaries are not crate roots.** The
+//!   locked algorithm (§8.2) enumerates `src/lib.rs`/`src/main.rs`/
+//!   `src/bin/*`/Cargo.toml `[lib]`/`[[bin]]` overrides only — it says
+//!   nothing about `[[test]]` targets or Cargo's auto-discovered
+//!   `tests/*.rs`. Every such file is therefore orphaned here (§
+//!   `rust_modtree.rs`'s Pass B doc): `crate::` fails closed, `self::`
+//!   still resolves. Measured, not theoretical: serde's corpus checkout is
+//!   dominated by `test_suite/tests/*.rs` (roughly 150 of its 208 `.rs`
+//!   files), and this is the largest single contributor to its
+//!   `unresolved_unknown` count. In scope for the locked algorithm as
+//!   written; named here because it materially affects what the S0.1
+//!   recall number will look like.
 
 use crate::metrics::facts::{FileFacts, ImportDetail};
 use crate::metrics::resolve::{ResolveOutput, ResolvedEdge};
