@@ -80,12 +80,12 @@ fn module_path(root: &Path) -> Option<String> {
 
 /// The root-relative directory containing `file` — Go's per-file package
 /// dir — as a `/`-separated string (`""` for a file directly at the scan
-/// root, which is itself a valid, distinct node id).
+/// root, which is itself a valid, distinct node id: `Path::parent` already
+/// yields `Some("")` there, so no separate empty-vs-missing branch is needed).
 fn dir_of(file: &Path) -> String {
-    match file.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_string_lossy().replace('\\', "/"),
-        _ => String::new(),
-    }
+    file.parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

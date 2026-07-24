@@ -123,10 +123,7 @@ fn normalize_join(dir: &str, include: &str) -> String {
 }
 
 fn dir_of(file: &Path) -> String {
-    match file.parent() {
-        Some(p) if !p.as_os_str().is_empty() => path_str(p),
-        _ => String::new(),
-    }
+    file.parent().map(path_str).unwrap_or_default()
 }
 
 fn path_str(p: &Path) -> String {
