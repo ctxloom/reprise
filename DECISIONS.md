@@ -1450,3 +1450,30 @@ unaffected and cheap; it proceeds regardless.
 
 The harness (`examples/s0_history.rs`, `just s0-history`) is retained so the re-gate is a
 re-run, not a rebuild.
+
+## D57 — OID-memoized GitSource built; the §4.5 facts memo is what actually closes the S0.2 gate (2026-07-24)
+
+Escalation #2b: the user directed building the OID-aware GitSource, then re-gating. Both
+done, on ripgrep (100 first-parent commits, within-run ratios vs a cold single-scan
+control). The result changed the picture the naive proxy painted.
+
+- **OID-memoized `GitSource` (`BlobMemo`)** cats each distinct blob ONCE across a walk —
+  **183 distinct blobs vs ~22,000 naive re-cats** — byte-identical to a fresh construction
+  (the invariant is tested). It drops the git-plumbing share from ~35% to **~9%**, closing
+  the OID-aware trigger it was built for.
+- **But the git win is not the gate.** The S0.2 harness had measured `corpus_units_from`
+  (the clone pipeline) as a proxy. Measuring the REAL WP6 per-commit cost — metrics-facts
+  extraction — showed **253× a cold scan** (99% extraction, 1% git): metrics facts have no
+  per-file cache, so every unchanged file is RE-PARSED every commit (10048 parses, 0 reused).
+- **The §4.5 blob-OID facts memo is load-bearing.** Memoizing facts by content identity
+  (identical content ⇒ identical facts) collapses 253× → **8.76×**, under the 20× gate —
+  9865 memo hits, 183 misses (each distinct blob parsed once). Without it the feature fails
+  the gate by 12×; with it, it passes comfortably.
+
+**Decision:** per-commit metric snapshots SHIP, conditional on WP6 implementing the §4.5
+OID→facts memo — which is therefore a REQUIRED, gate-critical component of WP6, not an
+in-run nicety. The OID-`GitSource` remains valuable (cheap construction for any walk) but
+is insufficient alone. S0.3 unchanged: no gix (subprocess git ~4% of wall).
+
+The harness (`just s0-history`) measures all four walks (naive/OID/facts/facts-memo) so the
+WP6 implementation can re-confirm the real facts-memo number, not the proxy.
