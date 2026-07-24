@@ -1,11 +1,264 @@
-//! Tier-2 resolver for python — STUB pending WP4. Returns the honest unresolved
-//! result (every import counted as unknown), never a silent zero-edge answer.
-//! The real algorithm is locked in the plan §8.2.
+//! Tier-2 resolver for python — WP4 Stage A. Locked algorithm, spec §8.2.
+//!
+//! Roots = the scan root, plus `src/` if present, plus any directory that is
+//! the immediate parent of a top-level package (a directory D that owns an
+//! `__init__.py` chain reaching no further up — climbing D's ancestors while
+//! each still owns its own `__init__.py`, stopping at the first ancestor that
+//! doesn't). The last case subsumes the first two for any repo that actually
+//! HAS a top-level package there, but `""` and `"src"` are still added
+//! explicitly so a repo with loose top-level modules (no package at all)
+//! still gets a usable root.
+//!
+//! Everything needed to build that picture — every file that exists, and
+//! which directories own an `__init__.py` — is already present in the
+//! `FileFacts` path list for this partition (the same file listing the scan
+//! already walked). Unlike Go's `go.mod` or Rust's `Cargo.toml`, Python
+//! resolution reads no manifest, so `root` is unused here — it stays in the
+//! signature only because [`crate::metrics::resolve::resolve`] dispatches to
+//! every language uniformly.
+//!
+//! **Relative imports** (`level >= 1`) are mechanical directory arithmetic:
+//! a module's `__package__` is exactly its own containing directory, whether
+//! or not the file is that directory's `__init__.py` (both cases dot to the
+//! same name), so no per-file special case is needed. `level` climbs
+//! `level - 1` directories from there (one dot = the current package, no
+//! climb); a climb past the top of the tree is `unresolved_unknown`
+//! ("attempted relative import beyond top-level package").
+//!
+//! **Absolute imports** (`level == 0`) longest-prefix-match the dotted module
+//! against the discovered roots, most specific (longest) first. The first
+//! component decides scope: if no root has anything by that name, the import
+//! is `unresolved_external` (stdlib/site-packages); if some root does but the
+//! full dotted path still fails to resolve, that's the resolver's own error
+//! term, `unresolved_unknown` — never conflated with the scope decision.
+//!
+//! A directory with no `__init__.py` still resolves as a **namespace
+//! package** fallback, matched by directory, at either import kind.
+//!
+//! **Known gap** (not fixable at this granularity — see the WP report):
+//! `from . import x` carries no name list in [`ImportDetail::Python`] (only
+//! `level`/`module`/`is_star`), so a bare relative import with no explicit
+//! module segment cannot distinguish "x is a submodule" from "x is a name
+//! bound inside `__init__.py`". This resolver always takes the package's own
+//! `__init__.py` (or its namespace directory) in that case — sound as "some
+//! edge to the right package", but it can under-name the true submodule
+//! target, and produces a same-file self-edge when the importing file IS
+//! that `__init__.py`.
 
-use crate::metrics::facts::FileFacts;
-use crate::metrics::resolve::ResolveOutput;
-use std::path::Path;
+use crate::metrics::facts::{FileFacts, ImportDetail};
+use crate::metrics::resolve::{ResolveOutput, ResolvedEdge};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 pub fn resolve(facts: &[FileFacts], _root: &Path) -> ResolveOutput {
-    ResolveOutput::unresolved_stub(facts)
+    let index = Index::build(facts);
+    let mut out = ResolveOutput::default();
+    for file_facts in facts {
+        let from = file_facts.file.to_string_lossy().into_owned();
+        let dir = dir_components(&file_facts.file);
+        for import in &file_facts.imports {
+            let ImportDetail::Python { level, module, .. } = &import.detail else {
+                continue;
+            };
+            match resolve_one(&index, &dir, *level, module.as_deref()) {
+                Resolution::Edge(to) => out.edges.push(ResolvedEdge {
+                    from: from.clone(),
+                    to,
+                }),
+                Resolution::External => out.unresolved_external += 1,
+                Resolution::Unknown => out.unresolved_unknown += 1,
+            }
+        }
+    }
+    out
 }
+
+enum Resolution {
+    Edge(String),
+    External,
+    Unknown,
+}
+
+/// The whole-partition picture the resolver reasons against: every known
+/// file, every known directory (a file's path is a member of `files`; every
+/// proper prefix of that path is a member of `dirs`), and the discovered
+/// search roots, longest first so a more specific root claims an import
+/// before the scan root falls back to claiming it too broadly.
+struct Index {
+    files: HashSet<Vec<String>>,
+    dirs: HashSet<Vec<String>>,
+    roots: Vec<Vec<String>>,
+}
+
+impl Index {
+    fn build(facts: &[FileFacts]) -> Self {
+        let files: HashSet<Vec<String>> = facts.iter().map(|f| components(&f.file)).collect();
+
+        let mut dirs: HashSet<Vec<String>> = HashSet::new();
+        for path in &files {
+            for i in 0..path.len() {
+                dirs.insert(path[..i].to_vec());
+            }
+        }
+
+        let packages: HashSet<Vec<String>> = files
+            .iter()
+            .filter(|p| p.last().map(String::as_str) == Some("__init__.py"))
+            .map(|p| p[..p.len() - 1].to_vec())
+            .collect();
+
+        let mut roots: HashSet<Vec<String>> = HashSet::new();
+        roots.insert(Vec::new());
+        if files
+            .iter()
+            .any(|p| p.first().map(String::as_str) == Some("src"))
+        {
+            roots.insert(vec!["src".to_string()]);
+        }
+        for path in &files {
+            let dir = &path[..path.len().saturating_sub(1)];
+            let mut cur = dir.to_vec();
+            let mut found_package = false;
+            while packages.contains(&cur) {
+                found_package = true;
+                if cur.is_empty() {
+                    break;
+                }
+                cur.pop();
+            }
+            if found_package {
+                roots.insert(cur);
+            }
+        }
+
+        let mut roots: Vec<Vec<String>> = roots.into_iter().collect();
+        roots.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+
+        Index { files, dirs, roots }
+    }
+}
+
+fn components(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn dir_components(path: &Path) -> Vec<String> {
+    let mut c = components(path);
+    c.pop();
+    c
+}
+
+fn join(parts: &[String]) -> String {
+    let mut p = PathBuf::new();
+    for part in parts {
+        p.push(part);
+    }
+    p.to_string_lossy().into_owned()
+}
+
+fn resolve_one(index: &Index, dir: &[String], level: u32, module: Option<&str>) -> Resolution {
+    let module_components: Vec<String> = module
+        .map(|m| m.split('.').map(str::to_string).collect())
+        .unwrap_or_default();
+    if level == 0 {
+        resolve_absolute(index, &module_components)
+    } else {
+        resolve_relative(index, dir, level, &module_components)
+    }
+}
+
+/// A leaf directory `cur` resolves three ways, tried in order: a same-name
+/// `.py` module file, its own `__init__.py` (it's a package), or — the
+/// namespace-package fallback — simply existing as a directory at all.
+fn resolve_leaf(cur: &[String], index: &Index) -> Option<String> {
+    if let Some((last, dir)) = cur.split_last() {
+        let mut module_path = dir.to_vec();
+        module_path.push(format!("{last}.py"));
+        if index.files.contains(&module_path) {
+            return Some(join(&module_path));
+        }
+    }
+    let mut init_path = cur.to_vec();
+    init_path.push("__init__.py".to_string());
+    if index.files.contains(&init_path) {
+        return Some(join(&init_path));
+    }
+    if index.dirs.contains(cur) {
+        return Some(join(cur));
+    }
+    None
+}
+
+/// Walk `base` + `components` one component at a time; every intermediate
+/// step must land on a real directory (package or namespace), and the final
+/// step is resolved as a leaf. Also handles the bare-directory case
+/// (`components` empty — a `from . import x` with no explicit module) by
+/// resolving `base` itself as the leaf.
+fn resolve_path(base: &[String], components: &[String], index: &Index) -> Option<String> {
+    let mut cur = base.to_vec();
+    if components.is_empty() {
+        return resolve_leaf(&cur, index);
+    }
+    for (i, comp) in components.iter().enumerate() {
+        cur.push(comp.clone());
+        if i == components.len() - 1 {
+            return resolve_leaf(&cur, index);
+        }
+        if !index.dirs.contains(&cur) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `root` has anything at all named `first` — a directory or a
+/// module file — which is what decides "this import is meant to be
+/// internal" even when the deeper path fails to resolve.
+fn root_claims(root: &[String], first: &str, index: &Index) -> bool {
+    let mut as_dir = root.to_vec();
+    as_dir.push(first.to_string());
+    if index.dirs.contains(&as_dir) {
+        return true;
+    }
+    let mut as_module = root.to_vec();
+    as_module.push(format!("{first}.py"));
+    index.files.contains(&as_module)
+}
+
+fn resolve_absolute(index: &Index, components: &[String]) -> Resolution {
+    let Some(first) = components.first() else {
+        return Resolution::Unknown;
+    };
+    for root in &index.roots {
+        if let Some(path) = resolve_path(root, components, index) {
+            return Resolution::Edge(path);
+        }
+    }
+    for root in &index.roots {
+        if root_claims(root, first, index) {
+            return Resolution::Unknown;
+        }
+    }
+    Resolution::External
+}
+
+fn resolve_relative(index: &Index, dir: &[String], level: u32, module: &[String]) -> Resolution {
+    let climb = (level - 1) as usize;
+    if climb > dir.len() {
+        return Resolution::Unknown;
+    }
+    let target_dir = &dir[..dir.len() - climb];
+    match resolve_path(target_dir, module, index) {
+        Some(path) => Resolution::Edge(path),
+        None => Resolution::Unknown,
+    }
+}
+
+#[cfg(test)]
+#[path = "python_resolve.test.rs"]
+mod python_resolve_tests;
