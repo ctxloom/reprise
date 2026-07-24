@@ -13,6 +13,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::Node;
 
+#[path = "rust_imports.rs"]
+mod imports;
+
+// Registered-now/consumed-later (the same pattern as `frontend::grammar_schema`):
+// the only reader is the `#[cfg(test)]` conformance gate in `rust_imports.test.rs`,
+// so this re-export is dead in the plain library build.
+#[allow(unused_imports)]
+pub(crate) use imports::{REFERENCED_FIELDS, REFERENCED_KINDS};
+
 pub fn extract(path: &Path, src: &str) -> FileFacts {
     let mut parser = tree_sitter::Parser::new();
     let facts = FileFacts {
@@ -47,10 +56,11 @@ pub fn extract(path: &Path, src: &str) -> FileFacts {
         ));
     }
 
-    FileFacts {
+    let facts = FileFacts {
         containers,
         ..facts
-    }
+    };
+    imports::fill(tree.root_node(), src, facts)
 }
 
 /// Walk the whole tree (items may nest inside `mod` blocks) collecting struct/
@@ -301,3 +311,7 @@ fn text<'a>(node: Node, src: &'a str) -> &'a str {
 #[cfg(test)]
 #[path = "rust.test.rs"]
 mod rust_tests;
+
+#[cfg(test)]
+#[path = "rust_imports.test.rs"]
+mod rust_imports_tests;

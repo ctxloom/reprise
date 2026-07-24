@@ -8,10 +8,48 @@
 //! plain `func` with no receiver is never a `method_declaration`), so there
 //! is no vertex-set filter to apply here — unlike Rust/Python.
 
-use crate::metrics::facts::{ContainerFact, ContainerKind, FileFacts, MethodFact};
+use crate::metrics::facts::{
+    ContainerFact, ContainerKind, FileFacts, ImportDetail, ImportFact, MethodFact,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::Node;
+
+/// Every CST node kind `go.rs` matches on, by string. Licenses this table
+/// against the linked grammar's reflection surface — see
+/// `go_imports.test.rs`'s `referenced_constructs_exist_in_the_linked_grammar`.
+/// Registered-now/consumed-later (the `frontend::grammar_schema` pattern): the
+/// only reader is that `#[cfg(test)]` gate, so this is dead in the plain
+/// library build.
+#[allow(dead_code)]
+pub(crate) const REFERENCED_KINDS: &[&str] = &[
+    "type_spec",
+    "struct_type",
+    "interface_type",
+    "method_declaration",
+    "field_declaration_list",
+    "field_declaration",
+    "parameter_declaration",
+    "pointer_type",
+    "selector_expression",
+    "call_expression",
+    "import_spec",
+];
+
+/// Every field name `go.rs` reads via `child_by_field_name`. Same gate.
+#[allow(dead_code)]
+pub(crate) const REFERENCED_FIELDS: &[&str] = &[
+    "name",
+    "type",
+    "receiver",
+    "parameters",
+    "body",
+    "operand",
+    "field",
+    "function",
+    "arguments",
+    "path",
+];
 
 pub fn extract(path: &Path, src: &str) -> FileFacts {
     let mut parser = tree_sitter::Parser::new();
@@ -52,9 +90,71 @@ pub fn extract(path: &Path, src: &str) -> FileFacts {
             src,
         ));
     }
+
+    let mut imports = Vec::new();
+    collect_imports(tree.root_node(), src, &mut imports);
+    let (abstract_types, concrete_types) = count_types(tree.root_node());
+
     FileFacts {
         containers,
+        imports,
+        abstract_types,
+        concrete_types,
         ..facts
+    }
+}
+
+/// Martin A-metric input (spec §8.2): a `type_spec` whose `type` field is
+/// `interface_type` is abstract, `struct_type` is concrete — counted across
+/// the whole file regardless of whether the type ever gets a method.
+fn count_types(node: Node) -> (u32, u32) {
+    let (mut abstract_types, mut concrete_types) = (0u32, 0u32);
+    if node.kind() == "type_spec"
+        && let Some(ty) = node.child_by_field_name("type")
+    {
+        match ty.kind() {
+            "interface_type" => abstract_types += 1,
+            "struct_type" => concrete_types += 1,
+            _ => {}
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        let (a, c) = count_types(child);
+        abstract_types += a;
+        concrete_types += c;
+    }
+    (abstract_types, concrete_types)
+}
+
+/// Walk the whole tree collecting `import_spec`s (spec §7.3). No need to
+/// distinguish the bare-single-import form from the parenthesized
+/// `import_spec_list` form, or an aliased/blank/dot `name` from a plain one
+/// — every `import_spec`, however it is reached, contributes exactly one
+/// `path` fact, and `ImportDetail::Go` carries no alias.
+fn collect_imports(node: Node, src: &str, out: &mut Vec<ImportFact>) {
+    if node.kind() == "import_spec"
+        && let Some(path_node) = node.child_by_field_name("path")
+    {
+        let raw = text(path_node, src);
+        // Strip the one-char quote/backtick delimiter on each side, common to
+        // `interpreted_string_literal` and `raw_string_literal` alike.
+        let path = raw
+            .strip_prefix(['"', '`'])
+            .and_then(|s| s.strip_suffix(['"', '`']))
+            .unwrap_or(raw)
+            .to_string();
+        out.push(ImportFact {
+            span: (
+                node.start_position().row as u32 + 1,
+                node.end_position().row as u32 + 1,
+            ),
+            detail: ImportDetail::Go { path },
+        });
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_imports(child, src, out);
     }
 }
 
@@ -278,3 +378,7 @@ fn text<'a>(node: Node, src: &'a str) -> &'a str {
 #[cfg(test)]
 #[path = "go.test.rs"]
 mod go_tests;
+
+#[cfg(test)]
+#[path = "go_imports.test.rs"]
+mod go_imports_tests;
