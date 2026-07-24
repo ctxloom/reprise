@@ -123,11 +123,18 @@ install-static: build-static
 # (the same reason `reprise check` must not rely on Drop to remove its state),
 # and a killed run leaves the scratch worktree behind, which made the NEXT run
 # fail with "already exists" rather than simply reusing it.
+#
+# The scratch worktree lives under $HOME, NOT /tmp. /tmp here is a 16G tmpfs
+# with only a few GB free; a full target build in the worktree (~6G) overflows
+# it as "No space left on device". $HOME is a real 588G disk. Override the base
+# with REPRISE_MUTANTS_DIR if $HOME is ever the constrained one.
 mutants-metrics module:
     #!/usr/bin/env bash
     set -euo pipefail
     slug="{{ replace(module, "/", "-") }}"
-    tree="${TMPDIR:-/tmp}/reprise-mutants-${slug}"
+    base="${REPRISE_MUTANTS_DIR:-${HOME}/.cache/reprise-mutants-worktrees}"
+    mkdir -p "$base"
+    tree="${base}/${slug}"
     log="${HOME}/.cache/reprise-mutants-${slug}.log"
     mkdir -p "$(dirname "$log")"
     git worktree remove --force "$tree" 2>/dev/null || true
