@@ -1418,3 +1418,35 @@ tracking, and not a reason to pretend the limitation is absent. The probe is a r
 
 **Caveat kept with the number:** this measures how often the condition fires, not the
 precision impact per firing, and the probe skips `tests/` directories alongside `deps/`.
+
+## D56 — S0.2/S0.3 measured: per-commit-snapshot gate deferred behind an OID-aware GitSource (2026-07-24)
+
+Measured on a full-history ripgrep clone (2280 commits), last 100 first-parent commits,
+within-run ratios against an interleaved cold single-scan control (median of 3; the
+control drift was 188/270/169 ms — the ±50% wall drift, live and real, which is why the
+headline is a ratio, not a millisecond).
+
+- **S0.3 — no gix.** Subprocess git is 2.79% of end-to-end warm wall. `git log
+  --name-status` over the whole 2280-commit history is 81 ms; the per-commit ls-tree loop
+  is 2.2 ms/commit. Subprocess git does not scale-limit historical mode. Decision: stay on
+  the shell-git funnel (`vcs.rs`); do not adopt gix.
+- **S0.2 per-commit-snapshot gate FAILED at face value** — warm 100-commit walk = 57.76×
+  a single cold scan, against a 20× threshold. But the reading is not "too expensive":
+  warm per-commit (108 ms) is *cheaper* than one cold scan (188 ms), and the walk hit a
+  **100% adjacent-commit cache hit rate** (0 misses over 100 commits). The 57× is simply
+  100 scans, and the 20×-for-100-commits threshold demands each warm commit cost <20% of a
+  full cold scan — near-impossible while `GitSource::new` re-cats every blob of every
+  commit's full tree.
+- **The coupled OID-aware trigger FIRED** — git-plumbing share 35.86% (≥20%). Decomposed:
+  ls-tree is ~2 ms of GitSource's ~39 ms/commit, so ~37 ms/commit is `cat-file` reading
+  ~222 unchanged blobs. That is the waste, and the 100% hit rate proves adjacent commits
+  barely differ.
+
+**Decision (coordinator + user, escalation #2b):** do NOT cut per-commit snapshots. Build
+an OID-aware `GitSource` that cats only blobs whose OID changed since the previous commit,
+then re-run S0.2 and apply the gate to the improved number. Cutting the feature now would
+abandon it on a cost the plan already named the fix for. Co-change (WP6's other half) is
+unaffected and cheap; it proceeds regardless.
+
+The harness (`examples/s0_history.rs`, `just s0-history`) is retained so the re-gate is a
+re-run, not a rebuild.
