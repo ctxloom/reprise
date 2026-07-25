@@ -29,16 +29,36 @@ fn main() -> anyhow::Result<()> {
     let lang_arg = args.next().expect("usage: s0_resolution <lang> <repo>");
     let repo = args.next().expect("usage: s0_resolution <lang> <repo>");
     let root = std::fs::canonicalize(&repo)?;
-    let lang = match lang_arg.as_str() {
-        "go" => Lang::Go,
-        "python" => Lang::Python,
+    // `<lang>-dump` prints every emitted edge as TSV for hand-labelled precision
+    // sampling (C and Rust have no automated oracle — §8.5). The dump is the
+    // sampling frame; a human resolves a stratified subset independently.
+    let (lang, dump) = match lang_arg.as_str() {
+        "go" => (Lang::Go, false),
+        "python" => (Lang::Python, false),
+        "c-dump" => (Lang::C, true),
+        "rust-dump" => (Lang::Rust, true),
         other => anyhow::bail!(
-            "s0_resolution: lang `{other}` has no automated oracle here (C/Rust are sampled)"
+            "s0_resolution: lang `{other}` has no automated oracle here (use c-dump/rust-dump for sampling)"
         ),
     };
 
     let facts = collect_facts(&root, lang)?;
     let out = resolve::resolve(lang, &facts, &root);
+
+    if dump {
+        let mut edges: Vec<_> = out.edges.iter().collect();
+        edges.sort();
+        for e in edges {
+            println!("{}\t{}", e.from, e.to);
+        }
+        eprintln!(
+            "# {} edges, {} external, {} unknown",
+            out.edges.len(),
+            out.unresolved_external,
+            out.unresolved_unknown
+        );
+        return Ok(());
+    }
     println!("# S0.1 {lang_arg} — {}", root.display());
     println!(
         "# our resolver: {} edges, {} unresolved_external, {} unresolved_unknown",

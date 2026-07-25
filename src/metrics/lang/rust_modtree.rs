@@ -172,6 +172,19 @@ impl ModTree {
         for seg in &rest[..walk_len] {
             cur = self.lookup_child(cur, seg, depth, visiting)?;
         }
+        // Non-glob dropped the trailing segment as "the item" — but a bare
+        // module import (`use crate::private;`, `use crate::{bound, dummy}`)
+        // has a MODULE as its trailing segment, and at file granularity that
+        // resolves to the module's own file, not the crate root. If the trailing
+        // segment is a literal `mod`-declared child, descend into it. Only the
+        // direct children map is consulted (never the re-export chase), so a
+        // trailing ITEM re-export can't be mistaken for a module.
+        if !walk_all
+            && let Some(last) = rest.last()
+            && let Some(&child) = self.nodes[cur].children.get(*last)
+        {
+            cur = child;
+        }
         Some(cur)
     }
 

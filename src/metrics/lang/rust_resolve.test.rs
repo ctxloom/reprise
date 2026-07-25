@@ -178,6 +178,10 @@ fn pub_use_reexport_chain_is_followed_to_the_true_origin_file() {
             ("src/inner.rs", "src/inner/deep.rs"),
             ("src/lib.rs", "src/consumer.rs"),
             ("src/lib.rs", "src/inner.rs"),
+            // `pub use crate::inner::deep;` re-exports the `deep` MODULE, so
+            // lib.rs depends on inner/deep.rs directly (bare-module resolution).
+            // Sorted after inner.rs: '.' (0x2e) < '/' (0x2f).
+            ("src/lib.rs", "src/inner/deep.rs"),
         ])
     );
     assert_eq!(out.unresolved_external, 0);
@@ -281,7 +285,10 @@ fn a_private_use_never_becomes_a_reexport_candidate_for_another_file() {
             ("src/lib.rs", "src/consumer.rs"),
             ("src/lib.rs", "src/private.rs"),
             ("src/lib.rs", "src/real.rs"),
-            ("src/private.rs", "src/real.rs"),
+            // `use crate::real::Marker;` where real.rs has `mod Marker;` —
+            // Marker is a MODULE, so this resolves to real/Marker.rs, not real.rs
+            // (bare-module resolution of the trailing segment).
+            ("src/private.rs", "src/real/Marker.rs"),
             ("src/real.rs", "src/real/Marker.rs"),
         ]),
         "a private use must never leak as a re-export candidate"
