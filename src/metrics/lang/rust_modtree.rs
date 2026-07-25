@@ -75,6 +75,15 @@ struct ModNode {
 pub(crate) struct ModTree {
     nodes: Vec<ModNode>,
     crate_root: HashMap<FileId, FileId>,
+    /// Rust path identifier (package name, `-` -> `_`) -> that IN-REPO
+    /// crate's lib root FileId. Populated only for crates whose lib root
+    /// is itself among the scanned `facts` (§ `build`'s doc) — a crate with
+    /// no `src/lib.rs`/`[lib]` override present contributes no entry, same
+    /// "silently absent" policy `crate_root` already uses for a missing
+    /// root. Consulted by `resolve_import` ONLY after a local-scope lookup
+    /// misses, so a same-named local module always shadows an in-repo
+    /// crate of the same name.
+    crate_idents: HashMap<String, FileId>,
 }
 
 impl ModTree {
@@ -97,17 +106,42 @@ impl ModTree {
             // A bare, unqualified single segment: a `mod`/`use`/`extern
             // crate` fact indistinguishable at this data model (§ module
             // doc). Pass A already resolved every such candidate that
-            // matched a real file into `children`.
+            // matched a real file into `children` — tried FIRST, so a
+            // local module always shadows an in-repo crate of the same
+            // name. Only on a miss do we ask whether `first` instead names
+            // an in-repo crate (no further segments to walk: the fact
+            // names the crate itself, so the target IS its root).
             return match self.nodes[from].children.get(first) {
                 Some(&child) => Resolution::Edge(child),
-                None => Resolution::External,
+                None => match self.crate_idents.get(first) {
+                    Some(&root) => Resolution::Edge(root),
+                    None => Resolution::External,
+                },
             };
         }
         if !is_prefixed {
             // Multi-segment and not crate/self/super-rooted: an
             // edition-2018+ `use` path's leading segment is always an
-            // extern-prelude crate name in this shape (locked algorithm).
-            return Resolution::External;
+            // extern-prelude crate name in this shape (locked algorithm) —
+            // but "extern-prelude" includes crates living IN this repo
+            // (a Cargo workspace path dependency), not only registry ones.
+            // If `first` names one, walk the remaining segments as a
+            // module chain from ITS root — the identical walk `crate::`
+            // already does, just rooted at another crate's FileId instead
+            // of `start_ctx`'s own. A walk that can't complete (a
+            // re-export chain this resolver can't follow) is `Unknown`,
+            // never `External` — the whole point of this arm is that an
+            // in-repo target is never filed as "external".
+            return match self.crate_idents.get(first) {
+                Some(&root) => {
+                    let mut visiting = HashSet::new();
+                    match self.walk_from(root, &segments[1..], is_glob, 0, &mut visiting) {
+                        Some(target) => Resolution::Edge(target),
+                        None => Resolution::Unknown,
+                    }
+                }
+                None => Resolution::External,
+            };
         }
         let mut visiting = HashSet::new();
         match self.walk(from, &segments, is_glob, 0, &mut visiting) {
@@ -150,14 +184,30 @@ impl ModTree {
         depth: u32,
         visiting: &mut HashSet<FileId>,
     ) -> Option<FileId> {
-        let mut cur = match segments.first().copied()? {
+        let cur = match segments.first().copied()? {
             "crate" => *self.crate_root.get(&start_ctx)?,
             "self" => start_ctx,
             _ => return None,
         };
         // Both remaining prefixes are exactly one segment (unlike the
         // rejected `super::super::..` chaining this used to also handle).
-        let rest = &segments[1..];
+        self.walk_from(cur, &segments[1..], walk_all, depth, visiting)
+    }
+
+    /// Walk `rest` as a module chain starting AT an already-positioned
+    /// `cur` — the resolved `crate::`/`self::` position (`walk`'s only
+    /// caller until now), or another IN-REPO crate's root when
+    /// `resolve_import`'s cross-crate arm matched `rest`'s leading segment
+    /// to a workspace member. One walk, two entry points — the module-chain
+    /// logic itself doesn't know or care which.
+    fn walk_from(
+        &self,
+        mut cur: FileId,
+        rest: &[&str],
+        walk_all: bool,
+        depth: u32,
+        visiting: &mut HashSet<FileId>,
+    ) -> Option<FileId> {
         // Non-glob: the trailing segment is the imported ITEM, never
         // walked (`crate::a::Foo` walks only "a"; `crate::Foo` walks
         // nothing at all — target is the prefix position itself).
@@ -230,7 +280,17 @@ impl ModTree {
 /// touched. A root that doesn't correspond to any actually-scanned file
 /// (an override pointing nowhere, or a package with no lib/main at all) is
 /// silently absent from the resulting tree — nothing to build.
-pub(crate) fn build(facts: &[FileFacts], crate_roots: &[PathBuf]) -> ModTree {
+///
+/// `crate_idents` maps each in-repo crate's Rust path identifier (package
+/// name, `-` -> `_`) to that crate's LIB root path — the one root a `use
+/// <crate>::` names (never a `[[bin]]`, which is never nameable from a
+/// `use` path). Resolved to a [`FileId`] here, the same "absent if not
+/// among `facts`" policy as `crate_roots` itself.
+pub(crate) fn build(
+    facts: &[FileFacts],
+    crate_roots: &[PathBuf],
+    crate_idents: &HashMap<String, PathBuf>,
+) -> ModTree {
     let by_path: HashMap<&Path, FileId> = facts
         .iter()
         .enumerate()
@@ -311,7 +371,16 @@ pub(crate) fn build(facts: &[FileFacts], crate_roots: &[PathBuf]) -> ModTree {
         }
     }
 
-    ModTree { nodes, crate_root }
+    let idents: HashMap<String, FileId> = crate_idents
+        .iter()
+        .filter_map(|(ident, path)| by_path.get(path.as_path()).map(|&id| (ident.clone(), id)))
+        .collect();
+
+    ModTree {
+        nodes,
+        crate_root,
+        crate_idents: idents,
+    }
 }
 
 /// Where `file`'s OWN `mod x;` declarations resolve `x` relative to:

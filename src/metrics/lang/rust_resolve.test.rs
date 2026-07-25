@@ -542,3 +542,248 @@ fn absolute_file_paths_yield_root_relative_edges() {
         out.edges
     );
 }
+
+// ============================================================================
+// Cross-crate (Cargo workspace path dependency) resolution: a genuine
+// in-repo dependency must produce an edge, never `unresolved_external` —
+// that counter is documented (§ resolve.rs) as "outside the scanned root",
+// and a workspace member is INSIDE it.
+// ============================================================================
+
+fn write_manifest(root: &Path, dir: &str, name: &str) {
+    std::fs::create_dir_all(root.join(dir)).expect("mkdir crate dir");
+    std::fs::write(
+        root.join(dir).join("Cargo.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
+    )
+    .expect("write manifest");
+}
+
+#[test]
+fn workspace_path_dependency_resolves_to_a_cross_crate_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/alpha", "alpha");
+    write_manifest(root, "crates/beta", "beta");
+    let facts = crate_facts(
+        root,
+        &[
+            ("crates/alpha/src/lib.rs", "use beta::helper;\n"),
+            ("crates/beta/src/lib.rs", "pub fn helper() {}\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[("crates/alpha/src/lib.rs", "crates/beta/src/lib.rs")])
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+#[test]
+fn workspace_path_dependency_deeper_module_path_resolves_into_the_target_crate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/alpha", "alpha");
+    write_manifest(root, "crates/beta", "beta");
+    let facts = crate_facts(
+        root,
+        &[
+            ("crates/alpha/src/lib.rs", "use beta::sub::Thing;\n"),
+            ("crates/beta/src/lib.rs", "mod sub;\n"),
+            ("crates/beta/src/sub.rs", "pub struct Thing;\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert!(
+        out.edges
+            .iter()
+            .any(|e| e.from == "crates/alpha/src/lib.rs" && e.to == "crates/beta/src/sub.rs"),
+        "expected an edge into beta's sub module, not its crate root: {:?}",
+        out.edges
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+#[test]
+fn hyphenated_package_name_is_reachable_via_its_underscored_identifier() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/grep-matcher", "grep-matcher");
+    write_manifest(root, "crates/consumer", "consumer");
+    let facts = crate_facts(
+        root,
+        &[
+            ("crates/consumer/src/lib.rs", "use grep_matcher::X;\n"),
+            ("crates/grep-matcher/src/lib.rs", "pub struct X;\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[(
+            "crates/consumer/src/lib.rs",
+            "crates/grep-matcher/src/lib.rs"
+        )])
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+#[test]
+fn a_real_external_crate_still_yields_no_edge_alongside_an_in_repo_dependency() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/alpha", "alpha");
+    write_manifest(root, "crates/beta", "beta");
+    let facts = crate_facts(
+        root,
+        &[
+            (
+                "crates/alpha/src/lib.rs",
+                "use beta::helper;\nuse serde::Serialize;\n",
+            ),
+            ("crates/beta/src/lib.rs", "pub fn helper() {}\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[("crates/alpha/src/lib.rs", "crates/beta/src/lib.rs")])
+    );
+    assert_eq!(out.unresolved_external, 1);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// A LOCAL module named "helper" must shadow an in-repo CRATE also named
+// "helper" — the bare single-segment arm tries `children` (this file's own
+// `mod` table) first, and only falls through to the cross-crate map on a
+// miss.
+#[test]
+fn a_local_module_shadows_an_in_repo_crate_of_the_same_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/helper", "helper");
+    write_manifest(root, "crates/consumer", "consumer");
+    let facts = crate_facts(
+        root,
+        &[
+            ("crates/helper/src/lib.rs", "pub struct FromCrate;\n"),
+            ("crates/consumer/src/lib.rs", "mod helper;\n"),
+            ("crates/consumer/src/helper.rs", "pub struct Local;\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[(
+            "crates/consumer/src/lib.rs",
+            "crates/consumer/src/helper.rs"
+        )]),
+        "the local mod helper; must win over the in-repo helper crate"
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// D54: self-edges are not coupling. A crate whose own `use` names its own
+// package (rare, but legal — `use own_crate::Thing;` inside that very
+// crate) must never manufacture a from==to edge.
+#[test]
+fn a_crate_referencing_its_own_name_produces_no_self_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/selfref", "selfref");
+    let facts = crate_facts(
+        root,
+        &[(
+            "crates/selfref/src/lib.rs",
+            "use selfref::Thing;\npub struct Thing;\n",
+        )],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert!(
+        out.edges.is_empty(),
+        "a crate naming itself must never produce a self-edge: {:?}",
+        out.edges
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+#[test]
+fn cross_crate_edge_endpoints_are_root_relative_even_from_absolute_input_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/alpha", "alpha");
+    write_manifest(root, "crates/beta", "beta");
+    let files = [
+        ("crates/alpha/src/lib.rs", "use beta::helper;\n"),
+        ("crates/beta/src/lib.rs", "pub fn helper() {}\n"),
+    ];
+    let mut facts = Vec::new();
+    for (rel, src) in files {
+        let abs = root.join(rel);
+        if let Some(p) = abs.parent() {
+            std::fs::create_dir_all(p).ok();
+        }
+        std::fs::write(&abs, src).unwrap();
+        facts.push(crate::metrics::lang::rust::extract(&abs, src));
+    }
+
+    let out = resolve(&facts, root);
+
+    for e in &out.edges {
+        assert!(
+            !e.from.starts_with('/') && !e.to.starts_with('/'),
+            "endpoints must be root-relative, got {e:?}"
+        );
+    }
+    assert_eq!(
+        edge_set(&out),
+        s(&[("crates/alpha/src/lib.rs", "crates/beta/src/lib.rs")])
+    );
+}
+
+// A `use` path into an in-repo crate whose remaining segments can't be
+// walked (no such submodule) must count as `unresolved_unknown` — the
+// resolver's OWN error term — never `unresolved_external`: the target
+// crate IS in-repo, so "outside the scanned root" would be a lie.
+#[test]
+fn an_in_repo_crate_with_an_unwalkable_deeper_path_counts_as_unresolved_unknown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/alpha", "alpha");
+    write_manifest(root, "crates/beta", "beta");
+    let facts = crate_facts(
+        root,
+        &[
+            ("crates/alpha/src/lib.rs", "use beta::missing::Thing;\n"),
+            ("crates/beta/src/lib.rs", "pub struct Thing;\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert!(
+        out.edges.is_empty(),
+        "must not guess an edge: {:?}",
+        out.edges
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 1);
+}

@@ -98,9 +98,16 @@ mod modtree;
 #[derive(serde::Deserialize, Default)]
 struct CargoManifest {
     #[serde(default)]
+    package: Option<PackageSection>,
+    #[serde(default)]
     lib: Option<LibTarget>,
     #[serde(default)]
     bin: Vec<BinTarget>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct PackageSection {
+    name: Option<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -121,6 +128,11 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
     }
 
     let mut crate_roots: Vec<PathBuf> = Vec::new();
+    // Ident -> that crate's LIB root, never a bin's — a `use <crate>::`
+    // path names the library, and a crate can have at most one (§ `build`'s
+    // doc in rust_modtree.rs). Keyed by the package name with `-` -> `_`,
+    // the identical mangling Rust itself applies at the `use` site.
+    let mut crate_idents: HashMap<String, PathBuf> = HashMap::new();
     for dir in &crate_dirs {
         let manifest = read_manifest(root, dir);
 
@@ -130,7 +142,8 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
             .and_then(|l| l.path.clone())
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new("src").join("lib.rs"));
-        crate_roots.push(dir.join(lib_path));
+        let lib_root = dir.join(lib_path);
+        crate_roots.push(lib_root.clone());
         crate_roots.push(dir.join(Path::new("src").join("main.rs")));
 
         for bin in &manifest.bin {
@@ -145,11 +158,15 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
                 crate_roots.push(f.file.clone());
             }
         }
+
+        if let Some(name) = manifest.package.as_ref().and_then(|p| p.name.clone()) {
+            crate_idents.insert(name.replace('-', "_"), lib_root);
+        }
     }
     crate_roots.sort();
     crate_roots.dedup();
 
-    let tree = modtree::build(facts, &crate_roots);
+    let tree = modtree::build(facts, &crate_roots, &crate_idents);
 
     let mut edges: BTreeSet<(String, String)> = BTreeSet::new();
     let mut unresolved_external = 0u32;
@@ -166,10 +183,15 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
                     // absolute, and an absolute node here would never match the
                     // same file named root-relative by the co-change/clone layers
                     // in WP7. Both sides strip root.
-                    edges.insert((
-                        node_file(&f.file, root),
-                        node_file(tree.path_of(target), root),
-                    ));
+                    let from = node_file(&f.file, root);
+                    let to = node_file(tree.path_of(target), root);
+                    // A crate whose own name resolves back to its own root (e.g.
+                    // `use own_crate;` declared inside that very crate's lib.rs)
+                    // is a genuine resolution, not a miss — but D54: a self-edge
+                    // is not coupling, so it must never land in the graph.
+                    if from != to {
+                        edges.insert((from, to));
+                    }
                 }
                 modtree::Resolution::External => unresolved_external += 1,
                 modtree::Resolution::Unknown => unresolved_unknown += 1,
