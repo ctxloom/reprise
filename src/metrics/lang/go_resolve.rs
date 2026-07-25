@@ -19,7 +19,7 @@
 //! resolver is designed never to make.
 
 use crate::metrics::facts::{FileFacts, ImportDetail};
-use crate::metrics::resolve::{ResolveOutput, ResolvedEdge};
+use crate::metrics::resolve::{ResolveOutput, ResolvedEdge, node_dir};
 use std::path::Path;
 
 pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
@@ -29,7 +29,7 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
 
     let mut out = ResolveOutput::default();
     for file in facts {
-        let from = dir_of(&file.file, root);
+        let from = node_dir(&file.file, root);
         // A `testdata` directory is NOT a Go package — the toolchain excludes it
         // from `go list ./...` entirely (it holds fixtures, not compiled code).
         // A file inside one contributes no coupling edges, and an import that
@@ -96,23 +96,6 @@ fn module_path(root: &Path) -> Option<String> {
         }
     }
     None
-}
-
-/// The root-relative directory containing `file` — Go's per-file package dir —
-/// as a `/`-separated string (`""` for a file directly at the scan root).
-///
-/// `file` arrives ABSOLUTE from the production sources (`FsSource`/`GitSource`
-/// hand out `root.join(rel)`), so the root prefix must be stripped: the target
-/// side of every edge is already root-relative (it is derived from the module
-/// suffix), and the graph interns endpoints by string, so a root-relative
-/// `from` against a root-relative `to` is the whole point — an absolute `from`
-/// would make the same directory two different nodes. If `file` is already
-/// relative (a bare fixture path), `strip_prefix` no-ops and it is used as-is.
-fn dir_of(file: &Path, root: &Path) -> String {
-    let rel = file.strip_prefix(root).unwrap_or(file);
-    rel.parent()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

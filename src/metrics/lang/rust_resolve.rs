@@ -88,7 +88,7 @@
 //!   recall number will look like.
 
 use crate::metrics::facts::{FileFacts, ImportDetail};
-use crate::metrics::resolve::{ResolveOutput, ResolvedEdge};
+use crate::metrics::resolve::{ResolveOutput, ResolvedEdge, node_file};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -167,8 +167,8 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
                     // same file named root-relative by the co-change/clone layers
                     // in WP7. Both sides strip root.
                     edges.insert((
-                        rel_string(&f.file, root),
-                        rel_string(tree.path_of(target), root),
+                        node_file(&f.file, root),
+                        node_file(tree.path_of(target), root),
                     ));
                 }
                 modtree::Resolution::External => unresolved_external += 1,
@@ -226,16 +226,6 @@ fn read_manifest(root: &Path, dir: &Path) -> CargoManifest {
         Ok(text) => toml::from_str(&text).unwrap_or_default(),
         Err(_) => CargoManifest::default(),
     }
-}
-
-/// `p` as a root-relative `/`-separated string — the canonical node form every
-/// layer shares (§4.2). Production `file` paths are absolute (`root.join(rel)`);
-/// already-relative fixture paths no-op through `strip_prefix`.
-fn rel_string(p: &Path, root: &Path) -> String {
-    p.strip_prefix(root)
-        .unwrap_or(p)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 #[cfg(test)]

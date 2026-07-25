@@ -61,6 +61,76 @@ impl ResolveOutput {
     }
 }
 
+/// A file's canonical node name: root-relative, `/`-separated (§4.2). Every
+/// layer that names a node — the resolvers, the graph's endpoint interning, and
+/// WP7's co-change/clone projections — derives it HERE, because a node name is
+/// only meaningful relative to the others it is compared against. Two layers
+/// spelling the same file differently (one absolute, one relative) produce a
+/// comparison that silently finds nothing rather than an error.
+///
+/// Production `file` paths are absolute (`FsSource`/`GitSource` hand out
+/// `root.join(rel)`); already-relative fixture paths no-op through
+/// `strip_prefix` and are used as-is.
+pub fn node_file(file: &Path, root: &Path) -> String {
+    path_str(file.strip_prefix(root).unwrap_or(file))
+}
+
+/// The root-relative directory containing `file` — Go's package-directory node
+/// name, and the base for resolving a quoted C `#include`. `""` for a file
+/// directly at the scan root: that empty string IS the root package's node
+/// name, not a missing value.
+pub fn node_dir(file: &Path, root: &Path) -> String {
+    let rel = file.strip_prefix(root).unwrap_or(file);
+    rel.parent().map(path_str).unwrap_or_default()
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// What a node DENOTES in a partition. Carried into the report (§4.2) because a
+/// node name alone is ambiguous: `cmd/serve` is a Go package and `cmd/serve.go`
+/// is a file, and a comparison that mixed the two would find nothing while
+/// looking like it worked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    File,
+    PackageDir,
+}
+
+impl NodeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeKind::File => "file",
+            NodeKind::PackageDir => "package_dir",
+        }
+    }
+}
+
+/// A language's native node granularity (§4.2). Go's unit of dependency is the
+/// package, which is a directory on disk; every other wave-1 language resolves
+/// file to file. This is the ONE place the rule lives — the resolvers, the graph
+/// builder and WP7's projections all ask here rather than each re-deciding.
+pub fn node_kind(lang: Lang) -> NodeKind {
+    match lang {
+        Lang::Go => NodeKind::PackageDir,
+        Lang::Rust | Lang::Python | Lang::C => NodeKind::File,
+        // Wave 2 has no resolver; file granularity is the placeholder its future
+        // resolver would use, and nothing builds a graph from it yet.
+        Lang::TypeScript | Lang::Tsx | Lang::Kotlin => NodeKind::File,
+    }
+}
+
+/// The node name `file` contributes in `lang`'s partition — the file itself, or
+/// the package directory containing it. Pairs with [`node_kind`]: same rule,
+/// same place.
+pub fn node_name(lang: Lang, file: &Path, root: &Path) -> String {
+    match node_kind(lang) {
+        NodeKind::File => node_file(file, root),
+        NodeKind::PackageDir => node_dir(file, root),
+    }
+}
+
 /// Resolve one language partition: every [`FileFacts`] for a single language,
 /// plus the scan root (resolvers read `go.mod`/`Cargo.toml`/etc. from it as
 /// text). Dispatch is per-language and exhaustive; a language with no resolver
