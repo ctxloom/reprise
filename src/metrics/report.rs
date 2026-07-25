@@ -60,6 +60,14 @@ pub struct MetricsReport {
     /// after a separate `metrics::history::walk`, because a per-commit walk is
     /// a different (and far more expensive) operation than a HEAD-only report.
     pub history: Option<crate::metrics::history::HistorySection>,
+    /// Present only when `--layers` was requested (WP7): one three-layer
+    /// coupling comparison per language partition with a shipped resolver.
+    /// Like `history`, never populated by `analyze`/`analyze_with` themselves —
+    /// the CLI attaches it after a separate co-change walk plus a full clone
+    /// scan, neither of which a HEAD-only structural report pays for by
+    /// default. A hypothesis feature (CLAUDE.md): its absence must never be
+    /// read as "no coupling disagreements", only as "not asked for".
+    pub layers: Option<Vec<crate::metrics::layers_report::LayerReportSection>>,
 }
 
 /// Coverage honesty: what was measured, and what was skipped and why. Every
@@ -140,6 +148,17 @@ pub struct NodeRecord {
     pub types_declared: u32,
 }
 
+/// [`analyze_full`]'s extra output alongside the [`MetricsReport`] itself:
+/// each partition's resolved edges, keyed by language. WP7 (`layers_report`)
+/// needs these to build the static layer of its comparison and would
+/// otherwise have to re-extract and re-resolve every file a second time —
+/// this just keeps what `analyze_full` already computed rather than
+/// discarding it.
+#[derive(Debug, Clone, Default)]
+pub struct Extracted {
+    pub resolved: BTreeMap<Lang, resolve::ResolveOutput>,
+}
+
 /// Extract, resolve, and measure one tree.
 pub fn analyze(source: &dyn ContentSource, cfg: &Config) -> anyhow::Result<MetricsReport> {
     analyze_with(source, cfg, &mut |p, s, l| metrics_lang::extract(p, s, l))
@@ -155,6 +174,18 @@ pub fn analyze_with(
     cfg: &Config,
     extract: &mut dyn FnMut(&Path, &str, Lang) -> FileFacts,
 ) -> anyhow::Result<MetricsReport> {
+    analyze_full(source, cfg, extract).map(|(report, _)| report)
+}
+
+/// Same pipeline as [`analyze_with`], additionally returning the per-partition
+/// resolved edges ([`Extracted`]) that `build_section` computes internally and
+/// would otherwise drop. Only WP7's `--layers` wiring needs the extra output;
+/// every other caller uses [`analyze`]/[`analyze_with`].
+pub fn analyze_full(
+    source: &dyn ContentSource,
+    cfg: &Config,
+    extract: &mut dyn FnMut(&Path, &str, Lang) -> FileFacts,
+) -> anyhow::Result<(MetricsReport, Extracted)> {
     let root = source.root();
     let mut stats = StatsSection::default();
     let mut unsupported: BTreeMap<Lang, u32> = BTreeMap::new();
@@ -189,19 +220,26 @@ pub fn analyze_with(
         .collect();
 
     let cohesion = cohesion_records(&by_lang, root);
+    let mut resolved = BTreeMap::new();
     let graph = by_lang
         .iter()
-        .map(|(lang, facts)| build_section(*lang, facts, root))
+        .map(|(lang, facts)| {
+            let (section, edges) = build_section(*lang, facts, root);
+            resolved.insert(*lang, edges);
+            section
+        })
         .collect();
 
-    Ok(MetricsReport {
+    let report = MetricsReport {
         schema_version: 1,
         root: root.to_string_lossy().into_owned(),
         stats,
         cohesion,
         graph,
         history: None,
-    })
+        layers: None,
+    };
+    Ok((report, Extracted { resolved }))
 }
 
 fn cohesion_records(
@@ -233,12 +271,19 @@ fn cohesion_records(
     out
 }
 
-/// Build one partition's graph. Node ids are assigned over the SORTED name set
-/// (the partition's files, union'd with every edge endpoint), so both the ids
-/// and the report's node order are a function of the tree alone — not of
-/// hash-map iteration order. A report that reshuffles run to run cannot be
-/// diffed across commits, which is exactly what WP6's series needs of it.
-fn build_section(lang: Lang, facts: &[FileFacts], root: &std::path::Path) -> GraphSection {
+/// Build one partition's graph, returning both the [`GraphSection`] and the
+/// raw [`resolve::ResolveOutput`] that produced it — `analyze_full` keeps the
+/// latter for WP7's static layer rather than re-resolving. Node ids are
+/// assigned over the SORTED name set (the partition's files, union'd with
+/// every edge endpoint), so both the ids and the report's node order are a
+/// function of the tree alone — not of hash-map iteration order. A report
+/// that reshuffles run to run cannot be diffed across commits, which is
+/// exactly what WP6's series needs of it.
+fn build_section(
+    lang: Lang,
+    facts: &[FileFacts],
+    root: &std::path::Path,
+) -> (GraphSection, resolve::ResolveOutput) {
     let resolved = resolve::resolve(lang, facts, root);
 
     let mut names: Vec<String> = facts
@@ -310,7 +355,7 @@ fn build_section(lang: Lang, facts: &[FileFacts], root: &std::path::Path) -> Gra
         .map(|c| c.into_iter().map(name_of).collect())
         .collect();
 
-    GraphSection {
+    let section = GraphSection {
         lang: lang.name().to_string(),
         node_kind: resolve::node_kind(lang).as_str(),
         resolver_accuracy: resolver_accuracy(lang),
@@ -321,7 +366,8 @@ fn build_section(lang: Lang, facts: &[FileFacts], root: &std::path::Path) -> Gra
         propagation_cost: graph.propagation_cost(),
         cyclic_sccs,
         nodes,
-    }
+    };
+    (section, resolved)
 }
 
 #[cfg(test)]

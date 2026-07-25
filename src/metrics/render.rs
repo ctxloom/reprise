@@ -14,6 +14,8 @@
 //!   line reads as "not checked".
 
 use crate::metrics::history::{CommitSnapshot, HistorySection};
+use crate::metrics::layers::{LayerComparison, RankedPair};
+use crate::metrics::layers_report::LayerReportSection;
 use crate::metrics::report::{CohesionRecord, GraphSection, MetricsReport};
 use std::fmt::Write;
 
@@ -39,6 +41,9 @@ pub fn render_terminal(report: &MetricsReport, top: usize) -> String {
     }
     if let Some(history) = &report.history {
         render_history(&mut out, history, top);
+    }
+    if let Some(sections) = &report.layers {
+        render_layers(&mut out, sections, top);
     }
     out
 }
@@ -263,6 +268,98 @@ fn render_snapshot(out: &mut String, snap: &CommitSnapshot) {
             "    {} ({}): {} files, {} nodes, {} edges, propagation {propagation}, {} cycles",
             p.lang, p.node_kind, p.files, p.nodes, p.edges, p.cycles
         );
+    }
+}
+
+/// WP7's `--layers` output: one three-layer comparison per language
+/// partition. Explicitly a HYPOTHESIS (CLAUDE.md) — nothing here is a score,
+/// only a count and a ranking, so there is nothing to sort partitions by
+/// except the order they were built in (already language-name order,
+/// `layers_report::RESOLVED_LANGS`).
+fn render_layers(out: &mut String, sections: &[LayerReportSection], top: usize) {
+    let _ = writeln!(
+        out,
+        "\nlayers — three-view coupling comparison (WP7, hypothesis, gates nothing):"
+    );
+    for section in sections {
+        render_layer_section(out, section, top);
+    }
+}
+
+fn render_layer_section(out: &mut String, section: &LayerReportSection, top: usize) {
+    let cmp = &section.comparison;
+    let _ = writeln!(
+        out,
+        "\n  {} ({} granularity), {} commits covered, {} cross-language co-change pairs dropped:",
+        section.lang, cmp.node_kind, cmp.commits_covered, cmp.dropped_cross_language
+    );
+    render_agreement_matrix(out, cmp);
+    render_candidates(
+        out,
+        "extraction candidates (clone/co-change coupled, statically independent)",
+        &cmp.extraction_candidates,
+        top,
+    );
+    render_candidates(
+        out,
+        &format!(
+            // NOT "never co-changing": the co-change layer holds only pairs at
+            // or above the support floor, so a pair missing from it may have
+            // co-changed fewer times than that. Stating the floor keeps the
+            // claim the size of the evidence behind it.
+            "dependency-removal candidates (statically coupled, co-change support < {} over \
+             {} commits)",
+            cmp.cochange_support_floor, cmp.commits_covered
+        ),
+        &cmp.dependency_removal_candidates,
+        top,
+    );
+}
+
+/// `agreement[i][i]` is layer i's own distinct-pair count; `agreement[i][j]`
+/// is the intersection size. Printed as a plain grid rather than picking a
+/// "score" out of it — the matrix IS the finding, not a single number.
+fn render_agreement_matrix(out: &mut String, cmp: &LayerComparison) {
+    const LABELS: [&str; 3] = ["static", "cochange", "clone"];
+    let _ = writeln!(
+        out,
+        "    agreement matrix (rows/cols: static, cochange, clone):"
+    );
+    for (i, label) in LABELS.iter().enumerate() {
+        let row = cmp.agreement[i]
+            .iter()
+            .map(|n| format!("{n:>8}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = writeln!(out, "      {label:<9}{row}");
+    }
+}
+
+fn render_candidates(out: &mut String, heading: &str, candidates: &[RankedPair], top: usize) {
+    if candidates.is_empty() {
+        // An absent finding is stated, never omitted — the same rule
+        // `render_partition`'s "dependency cycles: none" follows: a missing
+        // line reads as "not checked", not as "checked, found nothing".
+        let _ = writeln!(out, "    {heading}: none");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "    {heading} — {} of {} shown:",
+        candidates.len().min(top),
+        candidates.len()
+    );
+    for c in candidates.iter().take(top) {
+        let evidence = [
+            c.static_weight.map(|w| format!("static {w:.2}")),
+            c.cochange_weight.map(|w| format!("cochange {w:.2}")),
+            c.clone_weight.map(|w| format!("clone {w:.2}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("  ");
+        let _ = writeln!(out, "      {evidence}  {} <-> {}", c.a, c.b);
     }
 }
 

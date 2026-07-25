@@ -1563,3 +1563,40 @@ and it is excluded from the distance ranking AND counted; propagation cost print
 when no edges resolved, because its diagonal convention floors an edgeless N-node partition
 at 1/N. Dogfooding found the D-ranking bug — on reprise itself the ranking was entirely
 unconnected files until it was fixed (70 now excluded and counted).
+## D60 — WP7 three-layer coupling ships as a mechanics-only gate; usefulness is pre-registered, not judged (2026-07-25)
+
+Static (WP4 resolvers), co-change (WP6c), and clone-group (a `ScanReport`) are compared per
+language partition, in that partition's native node space (`resolve::node_kind`), never
+pooled across languages. `--layers` is off by default; `src/metrics/layers.rs` is the pure
+comparison engine (`LayerPair`/`Layer`/`compare`), holding no reference to `resolve`,
+`cochange`, or `report` — it consumes plain `String` pairs plus a `&'static str` node-kind
+tag, so deleting it plus its call sites orphans nothing in WP4/5/6. Projection (turning
+resolved edges / co-change pairs / clone groups into that pair currency) lives in the
+separate `src/metrics/layers_report.rs`, which is allowed to depend on WP4/6/the clone scan.
+
+**The measured hazard the prompt named, confirmed and fixed:** `reprise scan . --format
+json` shows `Member.file` as `"./src/frontend/c.rs"` (a `./`-prefixed
+`ContentSource`-supplied path) while `resolve::node_file` yields `"src/frontend/c.rs"`. An
+unnormalized clone-layer projection would silently overlap the static layer in zero names.
+Every projection (`layers_report::project_cochange`/`project_clone`) routes through
+`resolve::node_name` against the source's own root; a regression test
+(`clone_layer_pairs_are_normalized_through_node_name_matching_the_static_layer`) fails if
+`project_clone` ever reverts to a raw `Member.file`.
+
+**Gate is mechanical only, per the prompt:** the agreement matrix's row/column identity
+(`agreement[i][i]` = layer i's own distinct-pair count, `agreement[i][j]` = the symmetric
+intersection size) is asserted on hand-drawn fixtures; the node-space mismatch check
+(`debug_assert!` + a hard `ensure!` returning `anyhow::Error`, since the assert alone
+compiles out in release) is exercised via `catch_unwind` so the test holds under either
+build. No usefulness threshold gates `just test`.
+
+**Pre-registration (escalation #3 — judgement is the user's, not recorded here):** written
+to `/home/babbitt/.ctxloom/sessions/gaunt-moot-floss/wp7-prereg.md` before running on
+ripgrep (2280 commits, 110 tracked `.rs` files, a ~10-crate Cargo workspace), predicting the
+top extraction-candidate shapes and naming concrete failure conditions. The actual run (HEAD
+`f9c05a949d1a0dc8e16dee28ca9605d38611faeb`, clean tree before and after): static
+`agreement[0][0]` = 162, `commits_covered` = 498, top extraction candidates dominated by
+cross-crate production-code parallels with no static edge (`pcre2::matcher` vs
+`regex::matcher`, `printer::json` vs `printer::standard`/`summary`, `flags/doc/help.rs` vs
+`flags/doc/man.rs`) rather than test-fixture boilerplate alone. Recorded as data in the
+pre-registration file, not as a verdict.

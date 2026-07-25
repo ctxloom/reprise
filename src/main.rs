@@ -118,6 +118,14 @@ enum Command {
         /// `reprise metrics` never pays a multi-commit walk's cost.
         #[arg(long)]
         history: Option<u32>,
+        /// Compare three views of "these files belong together" per language
+        /// partition — static dependency edges, co-change (git history), and
+        /// clone-group membership — and report where they disagree. A
+        /// HYPOTHESIS, not a scored metric (no build gate depends on it): off
+        /// by default because it pays for a full clone scan plus a co-change
+        /// walk, on top of the plain report's cost.
+        #[arg(long)]
+        layers: bool,
     },
 }
 
@@ -253,22 +261,26 @@ fn run() -> anyhow::Result<i32> {
             top,
             at,
             history,
+            layers,
         } => {
             let config = reprise::Config::load(&path)?;
-            let mut report = match at {
-                Some(rev) => {
-                    let source = reprise::source::GitSource::new(
-                        &path,
-                        reprise::source::GitRev::Ref(rev),
-                        &config,
-                    )?;
-                    reprise::metrics::report::analyze(&source, &config)?
-                }
-                None => reprise::metrics::report::analyze(
-                    &reprise::source::FsSource::new(&path),
+            // Boxed so the SAME source instance survives past this match and
+            // can be reused below for `--layers`'s clone scan — reading `--at`
+            // twice (once here, once for the scan) would risk the two reading
+            // different git states if the ref moved between calls.
+            let source: Box<dyn reprise::source::ContentSource> = match &at {
+                Some(rev) => Box::new(reprise::source::GitSource::new(
+                    &path,
+                    reprise::source::GitRev::Ref(rev.clone()),
                     &config,
-                )?,
+                )?),
+                None => Box::new(reprise::source::FsSource::new(&path)),
             };
+            let (mut report, extracted) = reprise::metrics::report::analyze_full(
+                source.as_ref(),
+                &config,
+                &mut |p, s, l| reprise::metrics::lang::extract(p, s, l),
+            )?;
             // `--history N` is a SEPARATE walk (its own commit-list + per-commit
             // GitSource/memo pipeline), not a modifier on the HEAD-only report
             // above — it always walks first-parent from `path`'s HEAD,
@@ -276,6 +288,30 @@ fn run() -> anyhow::Result<i32> {
             // sections above measure).
             if let Some(n) = history {
                 report.history = Some(reprise::metrics::history::walk(&path, n, &config)?);
+            }
+            // `--layers` (WP7, a HYPOTHESIS — never a build gate): needs a
+            // co-change matrix (reuse `--history`'s if it already walked one,
+            // over the SAME window the series covers; otherwise pull a fresh
+            // pass over the configured default window so `--layers` alone
+            // still gets a real window rather than comparing against zero
+            // commits) plus a full clone scan over the same source.
+            if layers {
+                let cochange = match &report.history {
+                    Some(h) => h.co_change.clone(),
+                    None => reprise::metrics::cochange::co_change(
+                        &path,
+                        &config,
+                        config.metrics.history_max_commits,
+                    )?,
+                };
+                let scan = reprise::scan_source(source.as_ref(), &config)?;
+                report.layers = Some(reprise::metrics::layers_report::build(
+                    source.root(),
+                    &extracted.resolved,
+                    &cochange,
+                    &scan,
+                    config.metrics.cochange_min_support,
+                )?);
             }
             // Report-only: every path here exits 0, so a broken pipe
             // (`reprise metrics . | head`) exits 0 too. Metrics must never grow
