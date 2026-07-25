@@ -1513,3 +1513,53 @@ recall is ~0.85 rather than ~1.0. A bounded, measured recall trade for precision
 
 **Precision fixes shared across resolvers (D54-consistent):** testdata dirs are not Go
 packages; a package/file importing itself emits no self-edge (Go and Python both).
+
+## D59 — WP6 ships: the facts memo is keyed on (blob, path), and the S0.2 gate now measures the shipped memo (2026-07-24)
+
+WP6a/WP6b/WP6c are implemented and `reprise metrics --history N` reports a per-commit
+metric series plus the raw file-level co-change matrix over the same window. Three things
+were learned by measuring or by testing, and each changed the code.
+
+**The facts memo cannot be keyed on the blob OID alone.** `lang::extract(path, src, lang)`
+is a pure function of its inputs, and the PATH is one of them: it becomes `FileFacts.file`,
+and C names its `FileModule` container after it. Git stores content once, so two
+byte-identical files share a single blob OID — an OID-only key served the second file the
+first one's facts, and with them its identity. A tree with two identical Python files
+produced a graph carrying one node TWICE and silently dropping the other. Identical files
+are ordinary (empty `__init__.py`, duplicated headers, re-exported stubs), so this is a
+live corruption, not a corner case. The memo now keys on the extractor's full input, which
+makes the failure unrepresentable. It costs no hit rate: across a walk a file keeps its
+path, and only identical-content-different-path misses — the correct answer.
+
+**Co-change had to be scoped with `git log --relative`.** `git log` names files from the
+REPO root and reports the whole repo; a metrics run is scoped to its SCAN root and names
+every node relative to that. Run against a subdirectory the two disagreed twice over: every
+path gained a prefix no other layer uses, and files from outside the scan appeared as if
+inside it. Because WP7 compares layers by node NAME, that mismatch does not error — it
+silently finds nothing. `--relative` is git's own answer (exclude changes outside the
+directory, emit paths relative to it), so no prefix arithmetic is hand-rolled.
+`ls-tree`/`ls-files` are already cwd-relative, so `GitSource` needed no equivalent change.
+
+**S0.2 re-gated against the SHIPPED memo, not a stand-in.** The harness had stood a content
+hash in for the blob OID and skipped extraction outright on a hit, so it never paid the
+`FileFacts` clone a real hit pays — it measured a mechanism that does not ship, the same
+way `bench-retrieval` reimplemented production helpers. `FactsMemo::facts_for` is now the
+one implementation both the walk and the harness drive. Re-measured on ripgrep, 100
+first-parent commits, machine otherwise idle:
+
+| walk | ratio vs cold scan | gate |
+|---|---|---|
+| REAL WP6 cost, no facts memo | 209.89x | FAIL |
+| REAL WP6 cost, with the §4.5 facts memo | **9.00x** | **PASS (< 20x)** |
+
+hits 9865 / misses 183 — the same hit/miss split the stand-in reported, so the (oid, path)
+key costs no hit rate on this corpus. D57's 8.76x reproduces at 9.00x, within the box's
+drift. **Per-commit metric snapshots ship.**
+
+**Report honesty rules carried into the new surface.** An absent measurement is never
+printed as a score: a container below two methods has no LCOM4 and is not ranked; a node
+with no edges has `I = 0` by definition so its `D = 1.00` is the maximum by construction
+and it is excluded from the distance ranking AND counted; propagation cost prints `n/a`
+when no edges resolved, because its diagonal convention floors an edgeless N-node partition
+at 1/N. Dogfooding found the D-ranking bug — on reprise itself the ranking was entirely
+unconnected files until it was fixed (70 now excluded and counted).
