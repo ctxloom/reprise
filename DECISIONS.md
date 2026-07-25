@@ -1638,3 +1638,39 @@ this project stops on when it turns costly (CLAUDE.md axis 2). The next measurem
 any second repo is read as confirmation, is to mark each pair with whether the static layer
 could have connected it — an honesty fix of the same kind as excluding unconnected nodes
 from the D ranking, and one this table now quantifies rather than assumes.
+
+## D62 — mutation gates for the metrics modules, and the two gaps accepted rather than gamed (2026-07-25)
+
+The plan gates `history.rs` and `layers.rs` at >= 75%. Measured on the committed tree
+(`just mutants-metrics <module>` — note it builds its worktree from HEAD, so uncommitted
+tests are invisible to it, which silently produced an unchanged score once):
+
+| module | caught | missed | kill rate |
+|---|---|---|---|
+| `history.rs` | 11 | 0 | **100%** |
+| `layers.rs` | 23 | 0 | **100%** |
+| `report.rs` | 16 | 0 | **100%** |
+| `cochange.rs` | 39 | 2 | 95% |
+| `layers_report.rs` | 11 | 1 | 92% |
+
+**`report.rs` started at 42%** — the lowest of the set and the module assembling every
+number the report prints. Raising it found a real defect rather than just adding
+assertions: the SCC size filter there was **dead code**. `Graph::sccs` already retains only
+components of two or more, so `report.rs` re-filtered the same invariant — no mutation of
+that filter could change any output, which is exactly how mutation testing reports dead
+code. A second copy of an invariant is free to drift from the one that decides, so it is
+deleted, and the call site names the contract it relies on. The rest of the lift was
+coverage the honesty features never had: the resolver error bars (an empty accuracy string
+silently removes the warning that stops an edge count being read as a census), the
+generated-file and unreadable-file counters, Go package-node type aggregation, and the
+abstract/concrete split behind Martin's A — a fixture of only concrete types reads A = 0
+whether the numerator works or not, so the Go fixture now declares an interface too.
+
+**Two survivors are accepted, not gamed.** `cochange.rs`'s remaining pair mutate the
+`hops > 64` bound inside `canonicalize`'s cycle backstop: its only observable behavior is
+"does not hang", which IS tested (the `|| -> &&` mutant is caught by that test hanging), and
+pinning the exact bound would couple a test to an implementation constant that real
+rename chains never approach. `layers_report.rs`'s survivor replaces
+`count_cross_language`'s return with a constant; the count is asserted in a fixture where
+its true value is 1, so the constant coincides. Both are recorded here rather than papered
+over with an assertion written to move a number.
