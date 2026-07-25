@@ -246,9 +246,12 @@ fn cycle_and_aggregate_repo() -> TempDir {
         "package store\n\ntype One struct {\n\tA int\n}\n",
     )
     .unwrap();
+    // An INTERFACE, so the package node aggregates an abstract type as well as
+    // a concrete one — Martin's A is a ratio, and a fixture with only concrete
+    // types cannot tell a broken numerator from a correct one.
     fs::write(
         r.join("store/two.go"),
-        "package store\n\ntype Two struct {\n\tB int\n}\n",
+        "package store\n\ntype Two interface {\n\tBee() int\n}\n",
     )
     .unwrap();
 
@@ -295,6 +298,15 @@ fn a_go_package_nodes_type_counts_sum_its_files() {
     assert_eq!(
         store.types_declared, 2,
         "One + Two aggregate onto the package node"
+    );
+    // The two files contribute to DIFFERENT counters, so a broken aggregation
+    // of either one shows up here where the total alone would hide it.
+    assert_eq!(store.concrete_types, 1, "the struct");
+    assert_eq!(store.abstract_types, 1, "the interface");
+    assert!(
+        (store.abstractness - 0.5).abs() < 1e-9,
+        "A = abstract / declared = 1/2, got {}",
+        store.abstractness
     );
 }
 
