@@ -264,25 +264,30 @@ fn time_walk_memoized(
 }
 
 /// The real WP6 per-commit cost: metrics-facts extraction over each commit's
-/// tree, via the OID-memoized GitSource. This runs `metrics::lang::extract` (the
-/// Tier-1 fact pass) per file — NOT the clone-unit pipeline — which is what a
-/// per-commit metric snapshot actually pays. No per-file FileUnits cache is
-/// involved (metrics facts are a separate, lighter CST pass), so this is a cold
-/// cost every commit; the `hits`/`misses` fields are left zero.
+/// tree, via the OID-memoized GitSource. This runs the Tier-1 fact pass per
+/// file — NOT the clone-unit pipeline — which is what a per-commit metric
+/// snapshot actually pays.
+///
+/// With `facts_memo`, this drives the SHIPPED `metrics::history::FactsMemo`
+/// (`facts_for`), not a local imitation of it. That distinction is the whole
+/// point of the gate: an earlier version stood a content hash in for the blob
+/// OID and skipped extraction outright on a hit, which never paid the
+/// `FileFacts` clone a real hit pays — so it measured a mechanism that does not
+/// ship. `bench-retrieval` reimplementing production helpers is this project's
+/// standing example of how that goes wrong.
 fn time_walk_metrics_facts(
     root: &Path,
     commits: &[String],
     cfg: &Config,
     facts_memo: bool,
 ) -> anyhow::Result<WalkTiming> {
+    use reprise::metrics::history::FactsMemo;
     use reprise::source::ContentSource;
-    use std::collections::HashSet;
-    use xxhash_rust::xxh3::xxh3_64;
     let mut memo = BlobMemo::default();
-    let mut facts_seen: HashSet<u64> = HashSet::new();
+    let mut facts = FactsMemo::default();
     let mut git = Duration::ZERO;
     let mut extract = Duration::ZERO;
-    let (mut hits, mut misses) = (0usize, 0usize);
+    let mut uncached = 0usize;
     let wall_start = Instant::now();
     for c in commits {
         let t = Instant::now();
@@ -292,15 +297,15 @@ fn time_walk_metrics_facts(
         let t = Instant::now();
         for (path, lang) in src.files(cfg)? {
             if let Some(text) = src.read(&path) {
-                // Content hash stands in for the blob OID here: identical content
-                // ⇒ identical facts, so a repeat is a memo hit and the extraction
-                // is skipped — which is exactly what a WP6 OID→facts memo buys.
-                if facts_memo && !facts_seen.insert(xxh3_64(text.as_bytes())) {
-                    hits += 1;
-                    continue;
+                if facts_memo {
+                    let _ = facts.facts_for(src.oid_of(&path), &path, &text, lang);
+                } else {
+                    // The un-memoized control: every file re-extracted every
+                    // commit, which is what a per-commit walk costs without the
+                    // §4.5 memo.
+                    uncached += 1;
+                    let _ = reprise::metrics::lang::extract(&path, &text, lang);
                 }
-                misses += 1;
-                let _ = reprise::metrics::lang::extract(&path, &text, lang);
             }
         }
         extract += t.elapsed();
@@ -309,8 +314,8 @@ fn time_walk_metrics_facts(
         wall: wall_start.elapsed(),
         git,
         extract,
-        cache_hits: hits,
-        cache_misses: misses,
+        cache_hits: facts.hits,
+        cache_misses: if facts_memo { facts.misses } else { uncached },
     })
 }
 

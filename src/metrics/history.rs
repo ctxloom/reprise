@@ -67,6 +67,37 @@ impl FactsMemo {
     pub fn retain_only(&mut self, keep: &HashSet<String>) {
         self.by_blob_path.retain(|(oid, _), _| keep.contains(oid));
     }
+
+    /// One file's facts, extracted at most once per (blob, path). `oid` is
+    /// `None` for a source that cannot name a blob (the filesystem walk) — that
+    /// file extracts every time rather than being memoized under a guessed key.
+    ///
+    /// This is the memo's whole mechanism, public so the S0.2 harness measures
+    /// THIS rather than a stand-in. A benchmark that reimplements the helper it
+    /// gates measures its own copy: `bench-retrieval` did exactly that, and the
+    /// simulated version here skipped the `FileFacts` clone a real hit pays.
+    pub fn facts_for(
+        &mut self,
+        oid: Option<&str>,
+        path: &Path,
+        src: &str,
+        lang: Lang,
+    ) -> FileFacts {
+        let Some(oid) = oid else {
+            return crate::metrics::lang::extract(path, src, lang);
+        };
+        // One small key allocation per file, against a tree-sitter parse — the
+        // ratio is why this is not worth optimizing into a borrowed key.
+        let key = (oid.to_string(), path.to_path_buf());
+        if let Some(facts) = self.by_blob_path.get(&key) {
+            self.hits += 1;
+            return facts.clone();
+        }
+        let facts = crate::metrics::lang::extract(path, src, lang);
+        self.misses += 1;
+        self.by_blob_path.insert(key, facts.clone());
+        facts
+    }
 }
 
 /// Extract, resolve, and measure `source` THROUGH `memo`: a file whose blob OID
@@ -82,20 +113,7 @@ pub fn analyze(
     memo: &mut FactsMemo,
 ) -> anyhow::Result<MetricsReport> {
     report::analyze_with(source, cfg, &mut |path: &Path, src: &str, lang: Lang| {
-        let Some(oid) = source.oid_of(path) else {
-            return crate::metrics::lang::extract(path, src, lang);
-        };
-        // One small key allocation per file, against a tree-sitter parse — the
-        // ratio is why this is not worth optimizing into a borrowed key.
-        let key = (oid.to_string(), path.to_path_buf());
-        if let Some(facts) = memo.by_blob_path.get(&key) {
-            memo.hits += 1;
-            return facts.clone();
-        }
-        let facts = crate::metrics::lang::extract(path, src, lang);
-        memo.misses += 1;
-        memo.by_blob_path.insert(key, facts.clone());
-        facts
+        memo.facts_for(source.oid_of(path), path, src, lang)
     })
 }
 
