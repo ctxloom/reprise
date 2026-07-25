@@ -140,6 +140,12 @@ pub struct HistorySection {
     /// history, or `history_max_commits` clamping it down).
     pub commits_walked: u32,
     pub snapshots: Vec<CommitSnapshot>,
+    /// The file-level co-change matrix over the SAME window. Kept raw and
+    /// language-blind — that is what git yields, and projecting it into a
+    /// language partition is WP7's job, done once there rather than twice.
+    /// The series says how the structure moved; this says which files moved
+    /// together.
+    pub co_change: crate::metrics::cochange::CoChange,
 }
 
 /// Walk the last `n` first-parent commits (`git rev-list --first-parent -n
@@ -194,7 +200,13 @@ pub fn walk(root: &Path, n: u32, cfg: &Config) -> anyhow::Result<HistorySection>
         snapshots.push(snapshot_of(sha.clone(), &report));
     }
 
+    // The matrix covers the SAME window as the series — one `git log` pass over
+    // the same commit count, so the two sections of a report never describe
+    // different spans of history.
+    let co_change = crate::metrics::cochange::co_change(root, cfg, n)?;
+
     Ok(HistorySection {
+        co_change,
         commits_walked: shas.len() as u32,
         snapshots,
     })

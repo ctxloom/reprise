@@ -197,6 +197,43 @@ fn render_history(out: &mut String, section: &HistorySection, top: usize) {
     for snap in section.snapshots.iter().take(top) {
         render_snapshot(out, snap);
     }
+    render_co_change(out, &section.co_change, top);
+}
+
+/// The raw file-level co-change matrix over the same window. Language-blind and
+/// file-level — that is what git yields; WP7 projects it into a partition, this
+/// prints it as measured.
+///
+/// The walked-commit count and the bulk-drop count are printed WITH the pairs,
+/// never only when nonzero: a thin matrix from a shallow clone looks exactly
+/// like a repo whose files genuinely do not move together, and a matrix with
+/// three bulk sweeps excluded has holes a reader must know about.
+fn render_co_change(out: &mut String, cc: &crate::metrics::cochange::CoChange, top: usize) {
+    let _ = writeln!(
+        out,
+        "\nco-change — {} commits walked, {} bulk commits dropped, {} files, {} pairs \
+         (support >= floor):",
+        cc.commits_walked,
+        cc.commits_dropped_bulk,
+        cc.files_seen,
+        cc.pairs.len()
+    );
+    if cc.pairs.is_empty() {
+        return;
+    }
+    let mut ranked: Vec<_> = cc.pairs.iter().collect();
+    ranked.sort_by(|x, y| {
+        y.support
+            .cmp(&x.support)
+            .then_with(|| (x.a.as_str(), x.b.as_str()).cmp(&(y.a.as_str(), y.b.as_str())))
+    });
+    for p in ranked.iter().take(top) {
+        let _ = writeln!(
+            out,
+            "  support {}  {:.2}/{:.2}  {} <-> {}",
+            p.support, p.confidence_a_to_b, p.confidence_b_to_a, p.a, p.b
+        );
+    }
 }
 
 fn render_snapshot(out: &mut String, snap: &CommitSnapshot) {

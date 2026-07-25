@@ -263,3 +263,22 @@ fn two_files_with_identical_content_keep_their_own_identities() {
     assert!(names.contains(&"pkg/alpha.py"), "nodes: {names:?}");
     assert!(names.contains(&"pkg/beta.py"), "nodes: {names:?}");
 }
+
+/// `--history N` reports the metric series AND the raw file-level co-change
+/// matrix over the same window: the series says how the structure moved, the
+/// matrix says which files moved together. Co-change is language-blind and
+/// file-level (that is what git yields) and stays raw here — projecting it into
+/// a language partition happens once, in WP7, never twice.
+#[test]
+fn a_history_walk_reports_the_co_change_matrix_over_the_same_window() {
+    let (dir, [_first, _second]) = rust_crate_gains_an_import();
+    let root = dir.path();
+
+    let section = walk(root, 10, &Config::default()).expect("history walk");
+    assert!(
+        section.co_change.commits_walked > 0,
+        "an empty walk count cannot be told apart from an empty repo"
+    );
+    // The window the matrix covers is the window the series covers.
+    assert_eq!(section.co_change.commits_walked, section.commits_walked);
+}

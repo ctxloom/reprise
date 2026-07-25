@@ -213,6 +213,7 @@ fn propagation_cost_is_not_printed_as_a_score_when_no_edges_resolved() {
 fn history_section() -> HistorySection {
     HistorySection {
         commits_walked: 2,
+        co_change: crate::metrics::cochange::CoChange::default(),
         snapshots: vec![
             CommitSnapshot {
                 commit: "cccccccccccccccccccccccccccccccccccccccc".to_string(),
@@ -309,4 +310,65 @@ fn a_report_with_nothing_measurable_says_so() {
     let out = render_terminal(&empty, 10);
     assert!(!out.trim().is_empty());
     assert!(out.contains("no supported"), "{out}");
+}
+
+fn co_change_with_pairs() -> crate::metrics::cochange::CoChange {
+    use crate::metrics::cochange::{CoChange, CoChangePair};
+    CoChange {
+        pairs: vec![
+            CoChangePair {
+                a: "src/a.rs".into(),
+                b: "src/b.rs".into(),
+                support: 7,
+                confidence_a_to_b: 0.7,
+                confidence_b_to_a: 0.5,
+            },
+            CoChangePair {
+                a: "src/c.rs".into(),
+                b: "src/d.rs".into(),
+                support: 2,
+                confidence_a_to_b: 0.2,
+                confidence_b_to_a: 0.4,
+            },
+        ],
+        commits_walked: 20,
+        commits_dropped_bulk: 3,
+        files_seen: 9,
+    }
+}
+
+#[test]
+fn co_change_pairs_are_ranked_by_support_and_the_bulk_drops_are_visible() {
+    // A dropped bulk commit is a hole in the matrix. If the count is not
+    // rendered, a thin result reads as "these files just don't move together"
+    // rather than "three sweeps were excluded".
+    let mut r = report();
+    let mut h = history_section();
+    h.co_change = co_change_with_pairs();
+    r.history = Some(h);
+    let out = render_terminal(&r, 10);
+    let strongest = out.find("src/a.rs").expect("strongest pair listed");
+    let weaker = out.find("src/c.rs").expect("weaker pair listed");
+    assert!(strongest < weaker, "ranked by support:\n{out}");
+    assert!(out.contains("3"), "bulk drops counted:\n{out}");
+    assert!(out.contains("co-change"), "{out}");
+}
+
+#[test]
+fn an_empty_co_change_matrix_reports_the_walked_count_rather_than_nothing() {
+    // A shallow clone yields a near-empty matrix that LOOKS like a real answer.
+    // Only the walked count tells "nothing co-changed" from "nothing walked".
+    let mut r = report();
+    let mut h = history_section();
+    h.co_change = crate::metrics::cochange::CoChange {
+        commits_walked: 1,
+        ..Default::default()
+    };
+    r.history = Some(h);
+    let out = render_terminal(&r, 10);
+    assert!(out.contains("co-change"), "{out}");
+    assert!(
+        out.contains("1 commit"),
+        "the walked count must be stated even with no pairs:\n{out}"
+    );
 }

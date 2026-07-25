@@ -18,7 +18,7 @@ use std::path::Path;
 /// must be able to tell "no co-change found" from "nothing was walked" — a
 /// shallow clone yields a near-empty matrix that LOOKS like a real answer,
 /// and only `commits_walked` exposes the difference.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct CoChange {
     pub pairs: Vec<CoChangePair>,
     pub commits_walked: u32,
@@ -37,7 +37,7 @@ pub struct CoChange {
 /// One file-level co-change edge, `a < b` lexicographically so the pair has a
 /// single canonical representation — an (a,b)/(b,a) duplicate is a bug, not a
 /// second edge.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct CoChangePair {
     /// Root-relative, '/'-separated — git's own path spelling, kept as a
     /// `String` and never round-tripped through a `PathBuf`, which would risk
