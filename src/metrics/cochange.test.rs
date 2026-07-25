@@ -418,3 +418,101 @@ fn a_scan_root_below_the_repo_root_yields_scan_relative_paths_only() {
         "a file outside the scan root is not in this scan: {names:?}"
     );
 }
+
+// ---- 10. The bulk-drop boundary is inclusive of the cap ----
+
+/// `cochange_max_commit_files` is a MAXIMUM: a commit touching exactly that many
+/// files is kept, and only one MORE is bulk-refactor noise. Off by one here
+/// silently discards the largest commits a project legitimately makes, and the
+/// result still looks like a clean matrix.
+#[test]
+fn a_commit_touching_exactly_the_cap_is_kept_not_dropped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    init(&dir);
+    for i in 0..3 {
+        write(&dir, &format!("f{i}.rs"), &format!("fn f{i}() {{}}\n"));
+    }
+    commit(&dir, "exactly three files");
+    for i in 0..3 {
+        write(
+            &dir,
+            &format!("f{i}.rs"),
+            &format!("fn f{i}() {{ let n = 1; }}\n"),
+        );
+    }
+    commit(&dir, "exactly three again");
+
+    let cfg = Config {
+        metrics: MetricsCfg {
+            cochange_max_commit_files: 3,
+            ..MetricsCfg::default()
+        },
+        ..Config::default()
+    };
+    let cc = co_change(dir.path(), &cfg, 100).expect("co_change");
+    assert_eq!(
+        cc.commits_dropped_bulk, 0,
+        "3 files at a cap of 3 is not bulk"
+    );
+    assert_eq!(cc.files_seen, 3);
+    // All three pairs among the three files, at support 2.
+    assert_eq!(cc.pairs.len(), 3, "pairs: {:?}", cc.pairs);
+    assert!(cc.pairs.iter().all(|p| p.support == 2));
+}
+
+#[test]
+fn one_file_over_the_cap_is_dropped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    init(&dir);
+    for i in 0..4 {
+        write(&dir, &format!("f{i}.rs"), &format!("fn f{i}() {{}}\n"));
+    }
+    commit(&dir, "four files, cap three");
+
+    let cfg = Config {
+        metrics: MetricsCfg {
+            cochange_max_commit_files: 3,
+            ..MetricsCfg::default()
+        },
+        ..Config::default()
+    };
+    let cc = co_change(dir.path(), &cfg, 100).expect("co_change");
+    assert_eq!(cc.commits_dropped_bulk, 1, "one over the cap IS bulk");
+    assert_eq!(cc.files_seen, 0);
+}
+
+// ---- 11. The rename-chase backstop ----
+
+/// A rename map is built from git output, so a cycle should be impossible — but
+/// `canonicalize` chases it in a loop, and an unbounded chase over a cyclic map
+/// hangs the whole run rather than reporting anything. The backstop is the
+/// difference between a wrong answer and no answer at all, so it is tested even
+/// though real input never reaches it.
+#[test]
+fn canonicalize_terminates_on_a_cyclic_rename_map() {
+    let mut map = HashMap::new();
+    map.insert("a".to_string(), "b".to_string());
+    map.insert("b".to_string(), "a".to_string());
+    // Either endpoint is an acceptable answer; hanging is not.
+    let out = canonicalize(&map, "a".to_string());
+    assert!(out == "a" || out == "b", "unexpected resolution: {out}");
+}
+
+#[test]
+fn canonicalize_stops_at_a_self_referential_entry() {
+    // A round-trip rename (A->B then later B->A) leaves `map[A] == A`.
+    let mut map = HashMap::new();
+    map.insert("a".to_string(), "a".to_string());
+    assert_eq!(canonicalize(&map, "a".to_string()), "a");
+}
+
+#[test]
+fn canonicalize_follows_a_chain_longer_than_one_hop() {
+    // The hop counter must ADVANCE toward its bound, not away from it: a chain
+    // of several renames still resolves to the newest name.
+    let mut map = HashMap::new();
+    map.insert("a".to_string(), "b".to_string());
+    map.insert("b".to_string(), "c".to_string());
+    map.insert("c".to_string(), "d".to_string());
+    assert_eq!(canonicalize(&map, "a".to_string()), "d");
+}

@@ -109,10 +109,12 @@ fn retain_only_drops_facts_outside_the_kept_set() {
 
     let mut blob_memo = BlobMemo::default();
     let mut facts_memo = FactsMemo::default();
+    assert!(facts_memo.is_empty(), "a fresh memo holds nothing");
     let src = GitSource::new_memoized(root, GitRev::Ref(first), &cfg, &mut blob_memo)
         .expect("commit source");
     analyze(&src, &cfg, &mut facts_memo).expect("analyze");
     assert_eq!(facts_memo.len(), 2);
+    assert!(!facts_memo.is_empty(), "a populated memo is not empty");
 
     facts_memo.retain_only(&std::collections::HashSet::new());
     assert_eq!(
@@ -120,6 +122,7 @@ fn retain_only_drops_facts_outside_the_kept_set() {
         0,
         "retaining the empty set clears the memo"
     );
+    assert!(facts_memo.is_empty(), "and reports itself empty again");
 }
 
 // ---------------------------------------------------------------------------
