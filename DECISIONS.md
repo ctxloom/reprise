@@ -1674,3 +1674,56 @@ rename chains never approach. `layers_report.rs`'s survivor replaces
 `count_cross_language`'s return with a constant; the count is asserted in a fixture where
 its true value is 1, so the constant coincides. Both are recorded here rather than papered
 over with an assertion written to move a number.
+
+## D63 — in-repo cross-crate Rust dependencies resolve; D61's confound is fixed at its source (2026-07-25)
+
+D61 recorded that 69% of WP7's extraction candidates on ripgrep were "statically
+independent" only because the Rust resolver could not connect them, and named marking those
+pairs as the next step. Measuring the cause first — this project's first rule — showed
+marking was the wrong fix: the resolver's blind spot was itself the defect.
+
+**The defect was a misreported error term, not only a recall gap.** A declared in-repo path
+dependency (`beta = { path = "../beta" }`, `use beta::helper;`) produced ZERO edges and was
+counted as `unresolved_external` — a counter `src/metrics/resolve.rs` documents as "the
+target is outside the scanned root … excluded BY DEFINITION, **not a failure**". A workspace
+member is inside the scanned root, so a real miss was filed under "not a miss". The Go
+resolver, checked on a synthetic `go.work` repo, has the same recall gap on multi-module
+layouts but counts it `unresolved_unknown` — its own error term. Go fails visibly where Rust
+failed silently, which settled the classification rule: an in-repo target that cannot be
+walked is `unknown`, never `external`.
+
+**The fix.** Each crate's `[package] name` is read as TEXT (buildless intact — no cargo, no
+rustc), mapped `-`→`_` to its Rust identifier and to that crate's LIB root. `resolve_import`
+consults that map before either `External` return, reusing the SAME module walk `crate::`
+uses rather than a second walker. Local modules still shadow a same-named crate; genuine
+external crates still resolve external; a crate referencing itself emits no self-edge (D54).
+
+**Measured on ripgrep (110 files), and independently re-verified by me:**
+
+| | edges | unresolved_external | unresolved_unknown |
+|---|---:|---:|---:|
+| before | 185 | 582 | 127 |
+| after | **228** | 456 | 139 |
+
+The 126-fact drop in `external` reconciles exactly against a raw count of `ImportFact`s
+whose leading segment names one of the 11 workspace crates: 114 became edges, 12 became
+honest `unknown` (unwalkable deeper paths). **Precision: 0 false positives** — checked twice
+independently, once by the executor and once by me parsing every `Cargo.toml` with `tomllib`
+and requiring each cross-crate edge to connect a declared `path`-dependency pair (33
+cross-crate static edges sampled, all declared).
+
+**D61's finding is superseded, not merely improved.** The cross-crate share of extraction
+candidates fell 69% → 56%, but the share is no longer the point: before, a cross-crate pair
+was statically independent VACUOUSLY, because no such edge could ever exist. Now that 44 of
+them resolve, a cross-crate pair that remains independent is a real observation. WP7's
+ranking tail is trustworthy for the first time, and the "mark unconnectable pairs" task D61
+proposed is obsolete.
+
+**Two residual gaps, stated rather than closed.** `pub extern crate grep_pcre2 as pcre2;`
+is captured under the source name, not the alias (the same `as`-alias gap already documented
+for `pub use`), so a few cross-crate deps still miss — a recall loss, never a false edge.
+And D58's Rust recall (~0.83–0.91) was hand-labelled over INTRA-crate resolution; this
+change adds a cross-crate slice measured only against the declared-dependency oracle. That
+figure is therefore not restated here: a combined recall number would need the hand-labelling
+D58 did, and inventing one would be exactly the unmeasured-number habit CLAUDE.md exists
+to stop.
