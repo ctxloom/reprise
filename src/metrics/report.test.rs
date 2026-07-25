@@ -351,3 +351,20 @@ fn a_sampled_resolver_says_so_in_its_error_bar() {
         go.resolver_accuracy
     );
 }
+
+#[test]
+fn a_file_that_is_not_utf8_is_counted_rather_than_silently_dropped() {
+    // A file the source cannot hand back as UTF-8 is invisible to every number
+    // in this report. Without the counter the file totals simply shrink, and a
+    // partition looks smaller than the repo actually is.
+    let td = multi_lang_repo();
+    fs::write(td.path().join("src/binary.rs"), [0xff, 0xfe, 0x00, 0x41]).unwrap();
+    let report = analyze_fixture(td.path());
+    assert_eq!(report.stats.files_unreadable, 1);
+    let rust = section(&report, "rust").expect("rust partition");
+    let names: Vec<&str> = rust.nodes.iter().map(|n| n.node.as_str()).collect();
+    assert!(
+        !names.contains(&"src/binary.rs"),
+        "an unreadable file is not a node: {names:?}"
+    );
+}

@@ -348,10 +348,13 @@ fn build_section(
         })
         .collect();
 
+    // No size filter here: `Graph::sccs` already reports only components of two
+    // or more, because a single node is trivially its own component and says
+    // nothing. Re-filtering would be a second copy of that invariant, free to
+    // drift from the one that actually decides.
     let cyclic_sccs = graph
         .sccs()
         .into_iter()
-        .filter(|c| c.len() > 1)
         .map(|c| c.into_iter().map(name_of).collect())
         .collect();
 
