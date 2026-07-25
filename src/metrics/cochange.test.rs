@@ -360,3 +360,61 @@ fn shallow_clone_reports_the_true_walked_count_not_the_requested_max() {
         "a depth-1 shallow clone must report exactly what git could walk, not the requested max"
     );
 }
+
+// ---- 9. A scan root BELOW the repo root ----
+
+/// `git log` names files from the REPO root and reports the whole repo, but a
+/// metrics run is scoped to its SCAN root and names nodes relative to it. Run
+/// against a subdirectory, the two disagree twice over: every path gains a
+/// prefix the other layers never use, and files from outside the scan appear
+/// as if they were in it. WP7 compares this layer against the static one by
+/// node NAME, so a prefix mismatch does not error — it silently finds nothing.
+#[test]
+fn a_scan_root_below_the_repo_root_yields_scan_relative_paths_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    init(&dir);
+    std::fs::create_dir_all(dir.path().join("sub/pkg")).expect("mkdir");
+    std::fs::create_dir_all(dir.path().join("outside")).expect("mkdir");
+    write(&dir, "sub/pkg/a.rs", "fn a() {}\n");
+    write(&dir, "sub/pkg/b.rs", "fn b() {}\n");
+    write(&dir, "outside/o.rs", "fn o() {}\n");
+    commit(&dir, "one");
+    for n in 0..2 {
+        write(
+            &dir,
+            "sub/pkg/a.rs",
+            &format!("fn a() {{ let _ = {n}; }}\n"),
+        );
+        write(
+            &dir,
+            "sub/pkg/b.rs",
+            &format!("fn b() {{ let _ = {n}; }}\n"),
+        );
+        write(
+            &dir,
+            "outside/o.rs",
+            &format!("fn o() {{ let _ = {n}; }}\n"),
+        );
+        commit(&dir, "together");
+    }
+
+    let scan_root = dir.path().join("sub");
+    let cc = co_change(&scan_root, &Config::default(), 50).expect("co_change");
+    assert_pairs_well_formed(&cc);
+
+    let names: Vec<(&str, &str)> = cc
+        .pairs
+        .iter()
+        .map(|p| (p.a.as_str(), p.b.as_str()))
+        .collect();
+    assert!(
+        names.contains(&("pkg/a.rs", "pkg/b.rs")),
+        "paths must be relative to the SCAN root, not the repo root: {names:?}"
+    );
+    assert!(
+        cc.pairs
+            .iter()
+            .all(|p| !p.a.contains("outside") && !p.b.contains("outside")),
+        "a file outside the scan root is not in this scan: {names:?}"
+    );
+}

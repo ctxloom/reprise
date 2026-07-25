@@ -79,6 +79,17 @@ pub fn co_change(root: &Path, cfg: &Config, max_commits: u32) -> anyhow::Result<
             "-z",
             "--find-renames",
             "--first-parent",
+            // Git names files from the REPO root and reports the whole repo,
+            // but a metrics run is scoped to its SCAN root and names every
+            // node relative to THAT (`resolve::node_file`). Scanning a
+            // subdirectory, the two disagree twice over: every path gains a
+            // prefix no other layer uses, and files from outside the scan
+            // appear as if they were inside it. WP7 compares layers by node
+            // NAME, so a prefix mismatch does not error — it silently finds
+            // nothing. `--relative` is git's own answer to exactly this: it
+            // excludes changes outside the directory AND emits paths relative
+            // to it, so no prefix arithmetic is hand-rolled here.
+            "--relative",
             n_arg.as_str(),
             // A bare NUL before every commit is the ONLY unambiguous boundary
             // marker: git's default `commit <sha>\nAuthor: ...\nDate: ...\n\n
