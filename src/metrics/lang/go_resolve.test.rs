@@ -14,6 +14,20 @@ fn fixture_root(module: &str) -> tempfile::TempDir {
     tmp
 }
 
+/// Writes an ADDITIONAL `go.mod` at `dir` (root-relative, `/`-separated,
+/// created if missing) inside an already-built fixture root — the
+/// multi-module fixture builder. `dir` may be `""` only via `fixture_root`
+/// itself; every sibling module here lives in a real subdirectory.
+fn write_module(root: &tempfile::TempDir, dir: &str, module: &str) {
+    let dir_path = root.path().join(dir);
+    fs::create_dir_all(&dir_path).unwrap();
+    fs::write(
+        dir_path.join("go.mod"),
+        format!("module {module}\n\ngo 1.22\n"),
+    )
+    .unwrap();
+}
+
 fn go_file(path: &str, imports: &[&str]) -> FileFacts {
     FileFacts {
         file: std::path::PathBuf::from(path),
@@ -246,4 +260,204 @@ fn a_package_importing_itself_emits_no_self_edge() {
         "self-edge must not be emitted: {:?}",
         out.edges
     );
+}
+
+// ============================================================================
+// MULTI-MODULE FIXTURES — the recall fix under test. A repo with more than one
+// `go.mod` (e.g. etcd's 13) must resolve an import naming a SIBLING module,
+// not just the root one.
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 1. Two in-repo modules: an import in one resolves into the other's tree.
+// ----------------------------------------------------------------------------
+#[test]
+fn import_of_a_sibling_in_repo_module_resolves_to_an_edge() {
+    let root = fixture_root("example.com/svc");
+    write_module(&root, "lib", "example.com/lib");
+    let facts = vec![
+        go_file("api/a.go", &["example.com/lib/util"]),
+        // Populates the package-dir index so the resolver can confirm
+        // `lib/util` is a real, scanned package and not a guess.
+        go_file("lib/util/u.go", &[]),
+    ];
+    let out = resolve(&facts, root.path());
+    assert_eq!(
+        out.edges,
+        vec![ResolvedEdge {
+            from: "api".to_string(),
+            to: "lib/util".to_string(),
+        }]
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// ----------------------------------------------------------------------------
+// 2. Longest-prefix wins. The root module's path is a textual, segment-boundary
+// prefix of the sibling `client` module's path — `example.com/m/client/pkg`
+// matches BOTH `example.com/m` (root) and `example.com/m/client` (in
+// `svcclient/`, a directory name that does NOT mirror the path segment "client"
+// on purpose). Only the correct, longest-match resolution lands on a directory
+// the facts actually contain (`svcclient/pkg`); the wrong, root-first match
+// would compute `client/pkg`, a directory nothing in this fixture ever creates.
+// A resolver that doesn't prefer the longer module would misclassify this as
+// `unresolved_unknown` instead of producing the edge asserted here.
+// ----------------------------------------------------------------------------
+#[test]
+fn longest_matching_module_prefix_wins_over_a_shorter_ancestor_path() {
+    let root = fixture_root("example.com/m");
+    write_module(&root, "svcclient", "example.com/m/client");
+    let facts = vec![
+        go_file("cmd/main.go", &["example.com/m/client/pkg"]),
+        go_file("svcclient/pkg/p.go", &[]),
+    ];
+    let out = resolve(&facts, root.path());
+    assert_eq!(
+        out.edges,
+        vec![ResolvedEdge {
+            from: "cmd".to_string(),
+            to: "svcclient/pkg".to_string(),
+        }]
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// ----------------------------------------------------------------------------
+// 3. A version-suffixed module (`api/go.mod` declares `.../api/v3`, living in
+// `api/`) is reachable through its own suffix, not by doing arithmetic on it.
+// Same discriminating shape as fixture 2: the root module's path is ALSO a
+// segment-boundary prefix of this import, and would (wrongly) compute
+// `api/v3/etcdserverpb` if it won — a directory this fixture never creates.
+// ----------------------------------------------------------------------------
+#[test]
+fn version_suffixed_module_resolves_by_its_declared_path_not_arithmetic() {
+    let root = fixture_root("example.com/m");
+    write_module(&root, "api", "example.com/m/api/v3");
+    let facts = vec![
+        go_file("cmd/main.go", &["example.com/m/api/v3/etcdserverpb"]),
+        go_file("api/etcdserverpb/x.go", &[]),
+    ];
+    let out = resolve(&facts, root.path());
+    assert_eq!(
+        out.edges,
+        vec![ResolvedEdge {
+            from: "cmd".to_string(),
+            to: "api/etcdserverpb".to_string(),
+        }]
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// ----------------------------------------------------------------------------
+// 4. A genuinely external import (no in-repo module names it) stays external
+// even once the repo has multiple in-repo modules to check against.
+// ----------------------------------------------------------------------------
+#[test]
+fn external_import_stays_external_in_a_multi_module_repo() {
+    let root = fixture_root("example.com/svc");
+    write_module(&root, "lib", "example.com/lib");
+    let facts = vec![go_file("api/a.go", &["github.com/spf13/cobra"])];
+    let out = resolve(&facts, root.path());
+    assert!(out.edges.is_empty());
+    assert_eq!(out.unresolved_external, 1);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// ----------------------------------------------------------------------------
+// 5. An import naming an in-repo module, whose target directory the facts
+// never contain, is the resolver's OWN error term (`unresolved_unknown`) — not
+// `external`. `external` is reserved for imports matching NO in-repo module at
+// all (§ ResolveOutput's own doc: scope decision vs. resolver error term).
+// ----------------------------------------------------------------------------
+#[test]
+fn in_repo_module_import_with_no_matching_directory_is_unknown_not_external() {
+    let root = fixture_root("example.com/svc");
+    write_module(&root, "lib", "example.com/lib");
+    let facts = vec![go_file("api/a.go", &["example.com/lib/missing"])];
+    let out = resolve(&facts, root.path());
+    assert!(out.edges.is_empty());
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(
+        out.unresolved_unknown, 1,
+        "in-repo module match with no real target dir is the resolver's own error term"
+    );
+}
+
+// ----------------------------------------------------------------------------
+// 6. No self-edge in a multi-module repo either — the D54 rule doesn't become
+// module-scoped just because there's more than one module now.
+// ----------------------------------------------------------------------------
+#[test]
+fn no_self_edge_in_a_multi_module_repo() {
+    let root = fixture_root("example.com/svc");
+    write_module(&root, "lib", "example.com/lib");
+    let facts = vec![go_file("lib/util/u_test.go", &["example.com/lib/util"])];
+    let out = resolve(&facts, root.path());
+    assert!(
+        out.edges.is_empty(),
+        "self-edge must not be emitted: {:?}",
+        out.edges
+    );
+}
+
+// ----------------------------------------------------------------------------
+// 7. A `vendor/` copy of a module's `go.mod` must never be discovered as an
+// in-repo module: it must not shadow the real module of the same name, and it
+// must not make an otherwise-external import resolve.
+// ----------------------------------------------------------------------------
+#[test]
+fn vendored_go_mod_is_not_treated_as_an_in_repo_module() {
+    let root = fixture_root("example.com/svc");
+    write_module(&root, "lib", "example.com/lib");
+    // A vendored copy of `lib`, physically present under vendor/, declaring
+    // the identical module path. Discovery must skip it entirely.
+    write_module(&root, "vendor/example.com/lib", "example.com/lib");
+    let facts = vec![
+        go_file("api/a.go", &["example.com/lib/util"]),
+        go_file("lib/util/u.go", &[]),
+        // The vendor copy's own file, for realism — must not itself become a
+        // usable target either.
+        go_file("vendor/example.com/lib/util/u.go", &[]),
+    ];
+    let out = resolve(&facts, root.path());
+    assert_eq!(
+        out.edges,
+        vec![ResolvedEdge {
+            from: "api".to_string(),
+            to: "lib/util".to_string(),
+        }],
+        "must resolve to the REAL lib/util, never the vendor copy"
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// ----------------------------------------------------------------------------
+// 8. Regression guard: a single-module repo must behave EXACTLY as before —
+// including the pre-fix quirk that a matched import gets an edge with no
+// check that the target directory holds any scanned file (D58's gin/cobra
+// numbers are calibrated against that exact behavior; the multi-module
+// existence check must not retroactively apply here).
+// ----------------------------------------------------------------------------
+#[test]
+fn single_module_repo_matches_pre_fix_behavior_exactly() {
+    let root = fixture_root("example.com/app");
+    // No fact file lives at the root package dir ("") itself — yet the edge
+    // must still be produced, exactly like
+    // `import_of_the_module_root_package_resolves_to_the_root_directory`
+    // above, because a single-module repo takes the untouched original path.
+    let facts = vec![go_file("cmd/main.go", &["example.com/app"])];
+    let out = resolve(&facts, root.path());
+    assert_eq!(
+        out.edges,
+        vec![ResolvedEdge {
+            from: "cmd".to_string(),
+            to: String::new(),
+        }]
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
 }
