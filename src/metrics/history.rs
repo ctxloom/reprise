@@ -3,9 +3,11 @@
 //! Measured: a naive per-commit metrics walk costs 253x a cold scan. Memoizing
 //! blob TEXT alone (`source::BlobMemo`) is not enough — it only cuts git
 //! plumbing to ~9% of wall; extraction dominates the rest. Memoizing the
-//! EXTRACTED FACTS by blob OID brings the walk to 8.76x (under the 20x gate).
-//! An unchanged blob is known unchanged from its OID alone (git's own content
-//! hash), so it is never re-extracted, only cloned out of the memo.
+//! EXTRACTED FACTS brings the walk to 8.76x (under the 20x gate). An unchanged
+//! file is known unchanged from its blob OID alone (git's own content hash), so
+//! it is never re-extracted, only cloned out of the memo. The memo keys on
+//! (OID, path) rather than OID alone — see [`FactsMemo`] for why that is a
+//! correctness requirement.
 
 use crate::config::Config;
 use crate::lang::Lang;
@@ -14,13 +16,27 @@ use crate::metrics::report::{self, MetricsReport};
 use crate::source::{BlobMemo, ContentSource, GitRev, GitSource};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Extracted [`FileFacts`] keyed by blob OID, mirroring [`crate::source::BlobMemo`]'s
-/// shape (memory-only, `retain_only`-bounded) but memoizing the FACTS a blob
-/// extracts to rather than its text — text memoization alone still re-runs
-/// extraction on every unchanged file every commit, which is the cost that
-/// dominates the naive walk (D57).
+/// Extracted [`FileFacts`] keyed by (blob OID, path), mirroring
+/// [`crate::source::BlobMemo`]'s shape (memory-only, `retain_only`-bounded) but
+/// memoizing the FACTS a blob extracts to rather than its text — text
+/// memoization alone still re-runs extraction on every unchanged file every
+/// commit, which is the cost that dominates the naive walk (D57).
+///
+/// **The path is part of the key, and that is a correctness requirement, not a
+/// refinement.** `lang::extract(path, src, lang)` is a pure function of its
+/// inputs, and the PATH is one of them: it becomes `FileFacts.file`, and C names
+/// its `FileModule` container after it. Git stores content once, so two
+/// byte-identical files share a single blob OID — an OID-only key serves the
+/// second file the first one's facts, and with them the first one's identity.
+/// The graph then carries one node twice and drops the other silently. Identical
+/// files are ordinary: empty `__init__.py`, duplicated headers, re-exported
+/// stubs. Keying on the extractor's full input makes that unrepresentable.
+///
+/// This costs nothing that matters: across a commit walk a file keeps the same
+/// path, so an unchanged file still hits. Only identical-content-different-path
+/// misses, which is the correct answer.
 ///
 /// `hits`/`misses` are public on purpose: a mechanism whose value cannot be
 /// measured is exactly how this project once shipped a zero-yield join for its
@@ -28,7 +44,7 @@ use std::path::Path;
 /// counters are the S0.2 re-gate's evidence.
 #[derive(Default)]
 pub struct FactsMemo {
-    by_oid: HashMap<String, FileFacts>,
+    by_blob_path: HashMap<(String, PathBuf), FileFacts>,
     /// Extractions served from the memo without re-running `lang::extract`.
     pub hits: usize,
     /// Blobs whose facts were not yet memoized and had to be extracted.
@@ -36,20 +52,20 @@ pub struct FactsMemo {
 }
 
 impl FactsMemo {
-    /// Distinct OIDs currently resident.
+    /// Distinct (blob, path) entries currently resident.
     pub fn len(&self) -> usize {
-        self.by_oid.len()
+        self.by_blob_path.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_oid.is_empty()
+        self.by_blob_path.is_empty()
     }
 
     /// Drop every memoized entry whose OID is not in `keep`. A walk passes the
     /// current commit's OID set after each step, so resident memory stays
     /// bounded to ~one tree instead of the whole history's distinct blobs.
     pub fn retain_only(&mut self, keep: &HashSet<String>) {
-        self.by_oid.retain(|oid, _| keep.contains(oid));
+        self.by_blob_path.retain(|(oid, _), _| keep.contains(oid));
     }
 }
 
@@ -69,13 +85,16 @@ pub fn analyze(
         let Some(oid) = source.oid_of(path) else {
             return crate::metrics::lang::extract(path, src, lang);
         };
-        if let Some(facts) = memo.by_oid.get(oid) {
+        // One small key allocation per file, against a tree-sitter parse — the
+        // ratio is why this is not worth optimizing into a borrowed key.
+        let key = (oid.to_string(), path.to_path_buf());
+        if let Some(facts) = memo.by_blob_path.get(&key) {
             memo.hits += 1;
             return facts.clone();
         }
         let facts = crate::metrics::lang::extract(path, src, lang);
         memo.misses += 1;
-        memo.by_oid.insert(oid.to_string(), facts.clone());
+        memo.by_blob_path.insert(key, facts.clone());
         facts
     })
 }

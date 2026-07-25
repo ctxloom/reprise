@@ -220,3 +220,46 @@ fn history_max_commits_clamps_the_requested_walk_length() {
         "history_max_commits=1 must cap the walk at 1 commit even though 2 were requested"
     );
 }
+
+/// Git stores content ONCE: two files with identical bytes share one blob OID.
+/// A memo keyed on the OID alone therefore serves the SECOND file the FIRST
+/// file's facts — and `FileFacts.file` is the path, so the second file inherits
+/// the first one's identity. The graph then carries one node twice and misses
+/// the other entirely, and C is worse still (its `FileModule` container is NAMED
+/// after the path). Identical files are not exotic: empty `__init__.py`,
+/// duplicated headers, re-exported stubs.
+#[test]
+fn two_files_with_identical_content_keep_their_own_identities() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    std::fs::create_dir_all(root.join("pkg")).unwrap();
+    // Byte-identical: git assigns both ONE blob oid.
+    let body = "def helper():\n    return 1\n";
+    std::fs::write(root.join("pkg/alpha.py"), body).unwrap();
+    std::fs::write(root.join("pkg/beta.py"), body).unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "two identical files"]);
+
+    let cfg = Config::default();
+    let mut blobs = BlobMemo::default();
+    let source = GitSource::new_memoized(root, GitRev::Ref(rev_parse(root)), &cfg, &mut blobs)
+        .expect("git source");
+    // Same blob, two paths — the precondition this test rests on.
+    assert_eq!(
+        source.oid_of(&root.join("pkg/alpha.py")),
+        source.oid_of(&root.join("pkg/beta.py")),
+        "identical content must share one blob oid"
+    );
+
+    let mut memo = FactsMemo::default();
+    let report = analyze(&source, &cfg, &mut memo).expect("analyze");
+    let python = report
+        .graph
+        .iter()
+        .find(|s| s.lang == "python")
+        .expect("python partition");
+    let names: Vec<&str> = python.nodes.iter().map(|n| n.node.as_str()).collect();
+    assert!(names.contains(&"pkg/alpha.py"), "nodes: {names:?}");
+    assert!(names.contains(&"pkg/beta.py"), "nodes: {names:?}");
+}
