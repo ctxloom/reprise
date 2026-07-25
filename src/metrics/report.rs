@@ -25,6 +25,7 @@ use crate::source::ContentSource;
 use crate::walk;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// The measured accuracy of each wave-1 resolver's edge set (DECISIONS.md D58's
 /// S0.1 table). Carried into the report because an edge count with no error bar
@@ -54,6 +55,11 @@ pub struct MetricsReport {
     /// One section per language partition WITH a resolver, ordered by language.
     /// Never a pooled cross-language graph.
     pub graph: Vec<GraphSection>,
+    /// Present only when `--history N` was requested (WP6b). `analyze`/
+    /// `analyze_with` never populate this themselves — the CLI attaches it
+    /// after a separate `metrics::history::walk`, because a per-commit walk is
+    /// a different (and far more expensive) operation than a HEAD-only report.
+    pub history: Option<crate::metrics::history::HistorySection>,
 }
 
 /// Coverage honesty: what was measured, and what was skipped and why. Every
@@ -136,6 +142,19 @@ pub struct NodeRecord {
 
 /// Extract, resolve, and measure one tree.
 pub fn analyze(source: &dyn ContentSource, cfg: &Config) -> anyhow::Result<MetricsReport> {
+    analyze_with(source, cfg, &mut |p, s, l| metrics_lang::extract(p, s, l))
+}
+
+/// Same pipeline, with the per-file extraction step supplied by the caller.
+/// `analyze` passes the plain extractor; the WP6a facts memo
+/// (`metrics::history`) passes a closure that consults a blob-OID-keyed cache
+/// before falling through to it — the pipeline itself (filter → extract →
+/// resolve → graph) is written once and never copied for that purpose.
+pub fn analyze_with(
+    source: &dyn ContentSource,
+    cfg: &Config,
+    extract: &mut dyn FnMut(&Path, &str, Lang) -> FileFacts,
+) -> anyhow::Result<MetricsReport> {
     let root = source.root();
     let mut stats = StatsSection::default();
     let mut unsupported: BTreeMap<Lang, u32> = BTreeMap::new();
@@ -157,7 +176,7 @@ pub fn analyze(source: &dyn ContentSource, cfg: &Config) -> anyhow::Result<Metri
         by_lang
             .entry(lang)
             .or_default()
-            .push(metrics_lang::extract(&path, &src, lang));
+            .push(extract(&path, &src, lang));
     }
 
     stats.unsupported_files_by_lang = unsupported
@@ -181,6 +200,7 @@ pub fn analyze(source: &dyn ContentSource, cfg: &Config) -> anyhow::Result<Metri
         stats,
         cohesion,
         graph,
+        history: None,
     })
 }
 

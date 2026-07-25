@@ -19,6 +19,7 @@
 pub mod cohesion;
 pub mod facts;
 pub mod graph;
+pub mod history;
 pub mod lang;
 pub mod render;
 pub mod report;

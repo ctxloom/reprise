@@ -1,4 +1,5 @@
 use super::*;
+use crate::metrics::history::{CommitSnapshot, HistorySection, PartitionPoint};
 use crate::metrics::report::{
     CohesionRecord, GraphSection, MetricsReport, NodeRecord, StatsSection,
 };
@@ -79,6 +80,7 @@ fn report() -> MetricsReport {
                 ],
             },
         ],
+        history: None,
     }
 }
 
@@ -206,6 +208,94 @@ fn propagation_cost_is_not_printed_as_a_score_when_no_edges_resolved() {
     assert!(rust.contains("propagation cost n/a"), "{out}");
 }
 
+/// Two-commit history: the child (higher edge count) then its parent
+/// (no edges resolved — the n/a-not-a-score rule applies here too).
+fn history_section() -> HistorySection {
+    HistorySection {
+        commits_walked: 2,
+        snapshots: vec![
+            CommitSnapshot {
+                commit: "cccccccccccccccccccccccccccccccccccccccc".to_string(),
+                partitions: vec![PartitionPoint {
+                    lang: "rust".to_string(),
+                    node_kind: "file",
+                    files: 3,
+                    nodes: 3,
+                    edges: 2,
+                    propagation_cost: 0.67,
+                    cycles: 0,
+                }],
+                containers: 2,
+                worst_lcom4: Some(3),
+            },
+            CommitSnapshot {
+                commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                partitions: vec![PartitionPoint {
+                    lang: "rust".to_string(),
+                    node_kind: "file",
+                    files: 3,
+                    nodes: 3,
+                    edges: 0,
+                    propagation_cost: 1.0,
+                    cycles: 0,
+                }],
+                containers: 2,
+                worst_lcom4: None,
+            },
+        ],
+    }
+}
+
+#[test]
+fn history_absent_by_default_prints_nothing() {
+    // `--history` is off by default (WP-CFG); a report nobody asked a series
+    // from must not grow a heading with nothing under it.
+    let out = render_terminal(&report(), 10);
+    assert!(!out.contains("history"), "{out}");
+}
+
+#[test]
+fn history_section_renders_one_line_per_commit_newest_first() {
+    let mut r = report();
+    r.history = Some(history_section());
+    let out = render_terminal(&r, 10);
+    let history = out
+        .split("history")
+        .nth(1)
+        .expect("history section present");
+    let child_at = history
+        .find("cccccccccccccccccccccccccccccccccccccccc")
+        .expect("child commit shown");
+    let parent_at = history
+        .find("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        .expect("parent commit shown");
+    assert!(child_at < parent_at, "newest-first order:\n{out}");
+}
+
+#[test]
+fn history_partition_with_no_edges_prints_propagation_as_na() {
+    let mut r = report();
+    r.history = Some(history_section());
+    let out = render_terminal(&r, 10);
+    // The parent snapshot resolved zero edges — its diagonal-only propagation
+    // cost of 1.00 must not print as a score, same rule as the HEAD-only report.
+    assert!(
+        out.contains("propagation n/a"),
+        "an edgeless snapshot must not print a propagation score:\n{out}"
+    );
+}
+
+#[test]
+fn history_missing_lcom4_prints_na_not_zero() {
+    let mut r = report();
+    r.history = Some(history_section());
+    let out = render_terminal(&r, 10);
+    assert!(
+        out.contains("worst LCOM4 n/a"),
+        "a commit with no defined LCOM4 must not render as a good score:\n{out}"
+    );
+}
+
 #[test]
 fn a_report_with_nothing_measurable_says_so() {
     let empty = MetricsReport {
@@ -214,6 +304,7 @@ fn a_report_with_nothing_measurable_says_so() {
         stats: StatsSection::default(),
         cohesion: vec![],
         graph: vec![],
+        history: None,
     };
     let out = render_terminal(&empty, 10);
     assert!(!out.trim().is_empty());

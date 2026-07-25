@@ -13,6 +13,7 @@
 //! - **The absence of a finding is printed too** ("cycles: none"). A missing
 //!   line reads as "not checked".
 
+use crate::metrics::history::{CommitSnapshot, HistorySection};
 use crate::metrics::report::{CohesionRecord, GraphSection, MetricsReport};
 use std::fmt::Write;
 
@@ -35,6 +36,9 @@ pub fn render_terminal(report: &MetricsReport, top: usize) -> String {
     render_cohesion(&mut out, &report.cohesion, top);
     for section in &report.graph {
         render_partition(&mut out, section, top);
+    }
+    if let Some(history) = &report.history {
+        render_history(&mut out, history, top);
     }
     out
 }
@@ -175,6 +179,52 @@ fn render_partition(out: &mut String, section: &GraphSection, top: usize) {
             out,
             "    D {:.2}  I {:.2}  A {:.2}  Ca {}  Ce {}  types {}  {}",
             n.distance, n.instability, n.abstractness, n.ca, n.ce, n.types_declared, n.node
+        );
+    }
+}
+
+/// `--history N`'s per-commit series. Ordered NEWEST-FIRST, matching
+/// [`HistorySection`]'s own stated order — printed top to bottom in that
+/// order rather than re-sorted, so a reader scanning down sees the walk move
+/// backwards through time exactly as `git log` would show it.
+fn render_history(out: &mut String, section: &HistorySection, top: usize) {
+    let _ = writeln!(
+        out,
+        "\nhistory — {} commits walked ({} shown, newest first):",
+        section.commits_walked,
+        section.snapshots.len().min(top)
+    );
+    for snap in section.snapshots.iter().take(top) {
+        render_snapshot(out, snap);
+    }
+}
+
+fn render_snapshot(out: &mut String, snap: &CommitSnapshot) {
+    // `worst_lcom4` is `None` when every container in the commit had fewer than
+    // the two methods LCOM4 requires — an absent measurement, never a
+    // synthesized "0" (the same rule `render_cohesion` applies at HEAD).
+    let worst = snap
+        .worst_lcom4
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "n/a".to_string());
+    let _ = writeln!(
+        out,
+        "  {}  containers {}  worst LCOM4 {worst}",
+        snap.commit, snap.containers
+    );
+    for p in &snap.partitions {
+        // Same diagonal-only-floor rule as the HEAD report's propagation cost:
+        // an edgeless partition's cost is mechanically 1.00 by the metric's own
+        // definition, not a measurement of this commit.
+        let propagation = if p.edges == 0 {
+            "n/a".to_string()
+        } else {
+            format!("{:.2}", p.propagation_cost)
+        };
+        let _ = writeln!(
+            out,
+            "    {} ({}): {} files, {} nodes, {} edges, propagation {propagation}, {} cycles",
+            p.lang, p.node_kind, p.files, p.nodes, p.edges, p.cycles
         );
     }
 }

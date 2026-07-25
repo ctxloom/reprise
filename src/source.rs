@@ -93,6 +93,11 @@ pub enum GitRev {
 pub struct GitSource {
     root: PathBuf,
     blobs: HashMap<PathBuf, String>,
+    /// Keyed identically to `blobs` (`root.join(rel)`) — the WP6a facts memo
+    /// (`metrics::history::FactsMemo`) needs the blob's own content hash to key
+    /// extraction results, and OID identity is what makes an unchanged file
+    /// knowable as unchanged without re-extracting it.
+    oids: HashMap<PathBuf, String>,
 }
 
 /// Git's mode for a regular file / an executable regular file. Anything else in
@@ -185,6 +190,7 @@ impl GitSource {
         }
 
         let mut blobs = HashMap::new();
+        let mut oids = HashMap::new();
         for (rel, oid) in &wanted {
             // Present by construction: every wanted OID was either already in the
             // memo or just inserted above. A `None` value is a non-UTF-8 blob,
@@ -192,11 +198,23 @@ impl GitSource {
             if let Some(Some(text)) = memo.by_oid.get(oid) {
                 blobs.insert(root.join(rel), text.to_string());
             }
+            // Recorded for every wanted file regardless of readability, keyed
+            // exactly like `blobs` — a caller resolving `files()` output to an
+            // oid must never guess a key that `blobs` itself does not use.
+            oids.insert(root.join(rel), oid.clone());
         }
         Ok(GitSource {
             root: root.to_path_buf(),
             blobs,
+            oids,
         })
+    }
+
+    /// The blob OID `files()` read `path` from, if `path` was listed at all.
+    /// `None` for a path this source never enumerated (a typo, a filesystem-only
+    /// path against a `GitSource`) — never a guess.
+    pub fn oid_of(&self, path: &Path) -> Option<&str> {
+        self.oids.get(path).map(String::as_str)
     }
 }
 

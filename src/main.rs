@@ -112,6 +112,12 @@ enum Command {
         /// the scanned repo.
         #[arg(long)]
         at: Option<String>,
+        /// Walk the last N first-parent commits from HEAD and record a
+        /// per-commit metric series (clamped to config: [metrics]
+        /// history_max_commits, default 500). Off by default: a plain
+        /// `reprise metrics` never pays a multi-commit walk's cost.
+        #[arg(long)]
+        history: Option<u32>,
     },
 }
 
@@ -246,9 +252,10 @@ fn run() -> anyhow::Result<i32> {
             format,
             top,
             at,
+            history,
         } => {
             let config = reprise::Config::load(&path)?;
-            let report = match at {
+            let mut report = match at {
                 Some(rev) => {
                     let source = reprise::source::GitSource::new(
                         &path,
@@ -262,6 +269,14 @@ fn run() -> anyhow::Result<i32> {
                     &config,
                 )?,
             };
+            // `--history N` is a SEPARATE walk (its own commit-list + per-commit
+            // GitSource/memo pipeline), not a modifier on the HEAD-only report
+            // above — it always walks first-parent from `path`'s HEAD,
+            // independent of `--at` (which only selects what the non-historical
+            // sections above measure).
+            if let Some(n) = history {
+                report.history = Some(reprise::metrics::history::walk(&path, n, &config)?);
+            }
             // Report-only: every path here exits 0, so a broken pipe
             // (`reprise metrics . | head`) exits 0 too. Metrics must never grow
             // a CI gate without that being decided as a product change.

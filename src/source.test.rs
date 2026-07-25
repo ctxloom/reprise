@@ -103,6 +103,47 @@ fn second_commit_cats_only_the_changed_blob() {
     );
 }
 
+/// The WP6a facts-memo (`metrics::history::FactsMemo`) keys extraction results
+/// by blob OID, so it needs the OID `git` assigned each listed file — not just
+/// its text. `oid_of` must report the SAME oid `git rev-parse` reports for the
+/// same ref:path, or the facts memo would key extraction under the wrong blob.
+#[test]
+fn oid_of_matches_git_rev_parse_for_the_same_ref_and_path() {
+    let (dir, first, _second) = two_commit_repo();
+    let root = dir.path();
+    let cfg = Config::default();
+
+    let mut memo = BlobMemo::default();
+    let src = GitSource::new_memoized(root, GitRev::Ref(first.clone()), &cfg, &mut memo)
+        .expect("git source");
+
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", &format!("{first}:a.rs")])
+        .output()
+        .expect("git rev-parse");
+    assert!(out.status.success());
+    let expected = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+    assert_eq!(src.oid_of(&root.join("a.rs")), Some(expected.as_str()));
+}
+
+/// A path `files()` never listed (never queried, never touched) has no oid —
+/// the accessor must not guess or panic.
+#[test]
+fn oid_of_is_none_for_an_unlisted_path() {
+    let (dir, first, _second) = two_commit_repo();
+    let root = dir.path();
+    let cfg = Config::default();
+
+    let mut memo = BlobMemo::default();
+    let src =
+        GitSource::new_memoized(root, GitRev::Ref(first), &cfg, &mut memo).expect("git source");
+
+    assert_eq!(src.oid_of(&root.join("no-such-file.rs")), None);
+}
+
 /// `retain_only` bounds memo memory to a given OID set — a walk keeps just the
 /// current commit's blobs so memory stays at ~one tree, not the whole history.
 #[test]

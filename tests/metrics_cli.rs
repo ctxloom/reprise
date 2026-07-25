@@ -156,3 +156,75 @@ fn measuring_a_committed_tree_leaves_nothing_in_the_repo() {
         String::from_utf8_lossy(&status.stdout)
     );
 }
+
+/// `--history N` is off by default: the WP1-era output above never mentions a
+/// series. When asked, it walks first-parent commits from HEAD and reports one
+/// snapshot per commit, WITHOUT leaving a worktree, checkout, or dirty status —
+/// the same report-only doctrine as `--at`.
+#[test]
+fn history_flag_walks_commits_and_leaves_the_repo_clean() {
+    let td = fixture();
+    let root = td.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "one"]);
+    fs::write(
+        root.join("src/lib.rs"),
+        "mod helper;\n\npub use helper::Helper;\n// touch\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "two"]);
+
+    let (code, stdout) = run(root, &["--history", "2"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("history"), "{stdout}");
+    assert!(
+        stdout.contains("2 commits walked"),
+        "expected two commits in the series:\n{stdout}"
+    );
+
+    assert!(
+        !root.join(".git/worktrees").exists(),
+        "--history must not create a git worktree"
+    );
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(
+        status.stdout.is_empty(),
+        "--history dirtied the scanned repo: {}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+}
+
+#[test]
+fn history_json_includes_the_per_commit_series() {
+    let td = fixture();
+    let root = td.path();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "one"]);
+
+    let (code, stdout) = run(root, &["--history", "1", "--format", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["history"]["commits_walked"], 1);
+    assert_eq!(v["history"]["snapshots"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn without_the_history_flag_the_report_carries_no_series() {
+    let td = fixture();
+    let (code, stdout) = run(td.path(), &["--format", "json"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(v["history"].is_null(), "{v}");
+}
