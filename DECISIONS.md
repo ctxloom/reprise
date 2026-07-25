@@ -1727,3 +1727,57 @@ change adds a cross-crate slice measured only against the declared-dependency or
 figure is therefore not restated here: a combined recall number would need the hand-labelling
 D58 did, and inventing one would be exactly the unmeasured-number habit CLAUDE.md exists
 to stop.
+
+## D64 — Go multi-module repos resolve; and a correction to D63's claim about Go's honesty (2026-07-25)
+
+**Correction first.** D63 stated that the Go resolver "has the same recall gap on
+multi-module layouts but counts it `unresolved_unknown` — its own error term… Go fails
+visibly where Rust failed silently." **That is wrong**, and it was wrong because it
+generalized from a synthetic fixture. That fixture was a `go.work` tree with NO root
+`go.mod`, so `module_path(root)` returned `None` and the resolver took its unresolved-stub
+path, counting everything `unknown`. A real multi-module repo HAS a root `go.mod`, so every
+import belonging to a sibling module fails the module-prefix check and lands in `external` —
+the identical misfiling Rust had, at far larger scale. Measured on etcd (13 in-repo modules,
+1078 Go files): **2 edges, 6,989 `unresolved_external`, 0 `unknown`**, against **2,248
+import sites naming an in-repo module**. Generalizing from a fixture instead of a real repo
+is precisely the failure mode this project's first rule exists to prevent, and it produced a
+false entry in this log one decision earlier.
+
+**The fix.** Every non-vendor `go.mod` under the root is discovered and read as TEXT
+(buildless intact — no `go list`). An import resolves against the LONGEST matching in-repo
+module prefix on path-segment boundaries, and the target directory is that module's own
+declaring directory joined with the import's remainder. Mapping the declared module path to
+its declaring directory handles version suffixes with no arithmetic: `api/go.mod` declares
+`go.etcd.io/etcd/api/v3` while living in `api/`, and `client/v3/go.mod` declares
+`go.etcd.io/etcd/client/v3` living in `client/v3/`. An in-repo prefix match onto a package
+the scan never saw counts `unresolved_unknown`, never `external`.
+
+| etcd, go partition | edges | unresolved_external | unresolved_unknown |
+|---|---:|---:|---:|
+| before | 2 | 6,989 | 0 |
+| after | **2,060** | 4,886 | 37 |
+
+Reconciled with no remainder: of 2,224 `go.etcd.io/`-prefixed sites in scanned facts, 119
+are genuinely external (bbolt, gofail, protodoc, raft — separate modules sharing the domain,
+not among etcd's 13); of the remaining 2,105, 2,060 became edges, 37 `unknown`, 8 dropped by
+the pre-existing self-edge/testdata rules; and 2,105 − 2 pre-fix edges = 2,103, exactly the
+measured `external` drop. **Precision: 0 failures** against a buildless oracle requiring
+every emitted edge's target directory to exist, contain a `.go` file, and be owned by a real
+in-repo `go.mod`. gin and cobra are byte-identical, so D58's Go calibration stands.
+
+**One semantics for every Go repo.** The change first landed with the
+"was this package actually scanned" check gated on `modules.len() > 1`, to protect the
+single-module baseline. Measurement removed the justification: with the gate deleted, gin
+and cobra are still byte-identical, and etcd is unchanged. What the gate actually protected
+was seven unit fixtures that import a package they never create — an impossible repo, since
+`import "example.com/app"` means that package has files. Those fixtures now create the
+package they import (strengthened, not weakened), and the test that existed only to lock the
+two-regime behavior is replaced by one asserting the uniform rule. The fork itself was the
+defect: identical code must not resolve differently because a repo gained a second `go.mod`,
+and emitting an edge to a never-scanned package invents a graph node carrying afferent
+coupling with nothing behind it.
+
+**Still open:** `report.rs`'s per-language accuracy bar prints Go's "recall 1.00 (oracle: go
+list)" — measured on gin and cobra, both single-module — with no indication of the corpus it
+came from. An accuracy figure is only a statement about what it was measured on, and that
+should be visible to a reader running against a repo of a different shape.

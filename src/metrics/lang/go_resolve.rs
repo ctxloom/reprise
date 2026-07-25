@@ -31,20 +31,19 @@
 //! prefix so a nested module (`.../client/pkg/v3`) claims its own imports
 //! before a shorter ancestor module does.
 //!
-//! Multi-module resolution also checks that the resolved target directory is
-//! one the scan actually saw a file in (`known_dirs`, built from `facts`
-//! itself — never a filesystem re-walk): a module-prefix match onto a
-//! directory nothing was scanned in is the resolver's OWN error term
-//! (`unresolved_unknown`), not `external` — `external` means no in-repo
-//! module names it at all. **This check applies ONLY when more than one
-//! module is discovered.** A single-module repo takes the untouched original
-//! path with no such check, so its output is bit-for-bit unchanged (D58's
-//! gin/cobra precision/recall numbers are calibrated against exactly that
-//! behavior, including its willingness to emit an edge to a directory with no
-//! scanned file — e.g. a bare `import "<module>"` naming the module's own
-//! root package). Introducing the check universally would silently change
-//! that calibrated baseline; gating it on `modules.len() > 1` is what keeps
-//! the two regimes provably separate.
+//! Resolution also checks that the resolved target directory is one the scan
+//! actually saw a file in (`known_dirs`, built from `facts` itself — never a
+//! filesystem re-walk): a module-prefix match onto a directory nothing was
+//! scanned in is the resolver's OWN error term (`unresolved_unknown`), not
+//! `external` — `external` means no in-repo module names it at all.
+//!
+//! **This check applies to every Go repo, whatever its module count.** Emitting
+//! an edge to a package no file was seen in invents a graph node carrying
+//! afferent coupling with nothing behind it, and gating the check on module
+//! count would mean a repo silently changes resolution semantics the moment it
+//! gains a second `go.mod`. Measured: applying it universally leaves gin and
+//! cobra byte-identical, so D58's calibration is untouched — only fixtures that
+//! imported a package they never created had to become realistic.
 
 use crate::metrics::facts::{FileFacts, ImportDetail};
 use crate::metrics::resolve::{ResolveOutput, ResolvedEdge, node_dir};
@@ -58,9 +57,8 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
     }
     // Longest module path first: a nested module's own prefix must claim an
     // import before a shorter ancestor module's prefix gets the chance to
-    // (§ module doc above). Irrelevant when there's exactly one module.
+    // (§ module doc above). Inert when there is exactly one module.
     modules.sort_by_key(|m| std::cmp::Reverse(m.path.len()));
-    let multi_module = modules.len() > 1;
 
     // Built from `facts`, never a second filesystem walk — a package "exists"
     // here iff the scan actually produced a file in it, the same discipline
@@ -93,7 +91,7 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
                 // that directory — the resolver's own error term, only
                 // distinguishable from a real edge once there's more than one
                 // module to have gotten this wrong about (see module doc).
-                Some(to) if multi_module && !known_dirs.contains(&to) => {
+                Some(to) if !known_dirs.contains(&to) => {
                     out.unresolved_unknown += 1;
                 }
                 Some(to) => out.edges.push(ResolvedEdge {

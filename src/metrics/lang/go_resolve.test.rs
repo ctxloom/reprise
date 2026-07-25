@@ -55,7 +55,13 @@ use crate::metrics::facts::{FileFacts, ImportFact};
 #[test]
 fn import_under_module_path_resolves_to_package_dir_edge() {
     let root = fixture_root("example.com/app");
-    let facts = vec![go_file("pkg/a/a.go", &["example.com/app/pkg/b"])];
+    // The imported package must EXIST in the scan: an edge is only emitted to
+    // a package a file was actually seen in, so a fixture that imports a
+    // package it never creates is testing an impossible repo.
+    let facts = vec![
+        go_file("pkg/a/a.go", &["example.com/app/pkg/b"]),
+        go_file("pkg/b/b.go", &[]),
+    ];
     let out = resolve(&facts, root.path());
     assert_eq!(
         out.edges,
@@ -89,7 +95,11 @@ fn import_outside_module_path_is_external_with_no_edge() {
 #[test]
 fn import_of_the_module_root_package_resolves_to_the_root_directory() {
     let root = fixture_root("example.com/app");
-    let facts = vec![go_file("cmd/main.go", &["example.com/app"])];
+    let facts = vec![
+        go_file("cmd/main.go", &["example.com/app"]),
+        // The module's own root package, which the import names.
+        go_file("root.go", &[]),
+    ];
     let out = resolve(&facts, root.path());
     assert_eq!(
         out.edges,
@@ -106,7 +116,10 @@ fn import_of_the_module_root_package_resolves_to_the_root_directory() {
 #[test]
 fn file_at_scan_root_has_the_empty_string_package_dir() {
     let root = fixture_root("example.com/app");
-    let facts = vec![go_file("main.go", &["example.com/app/internal/x"])];
+    let facts = vec![
+        go_file("main.go", &["example.com/app/internal/x"]),
+        go_file("internal/x/x.go", &[]),
+    ];
     let out = resolve(&facts, root.path());
     assert_eq!(
         out.edges,
@@ -142,6 +155,7 @@ fn multiple_files_in_one_package_each_emit_their_own_edge() {
     let facts = vec![
         go_file("pkg/a/a.go", &["example.com/app/pkg/b"]),
         go_file("pkg/a/a2.go", &["example.com/app/pkg/b"]),
+        go_file("pkg/b/b.go", &[]),
     ];
     let out = resolve(&facts, root.path());
     assert_eq!(out.edges.len(), 2);
@@ -172,10 +186,13 @@ fn missing_go_mod_reports_every_import_as_unknown() {
 #[test]
 fn real_world_gin_internal_import_resolves_under_the_module_path() {
     let root = fixture_root("github.com/gin-gonic/gin");
-    let facts = vec![go_file(
-        "binding/binding.go",
-        &["github.com/gin-gonic/gin/internal/json", "net/http"],
-    )];
+    let facts = vec![
+        go_file(
+            "binding/binding.go",
+            &["github.com/gin-gonic/gin/internal/json", "net/http"],
+        ),
+        go_file("internal/json/json.go", &[]),
+    ];
     let out = resolve(&facts, root.path());
     assert_eq!(
         out.edges,
@@ -200,16 +217,19 @@ fn real_world_gin_internal_import_resolves_under_the_module_path() {
 fn absolute_file_paths_still_yield_root_relative_package_dirs() {
     let root = fixture_root("example.com/app");
     let abs = root.path().join("pkg/a/a.go");
-    let facts = vec![FileFacts {
-        file: abs,
-        imports: vec![ImportFact {
-            span: (1, 1),
-            detail: crate::metrics::facts::ImportDetail::Go {
-                path: "example.com/app/pkg/b".to_string(),
-            },
-        }],
-        ..FileFacts::default()
-    }];
+    let facts = vec![
+        FileFacts {
+            file: abs,
+            imports: vec![ImportFact {
+                span: (1, 1),
+                detail: crate::metrics::facts::ImportDetail::Go {
+                    path: "example.com/app/pkg/b".to_string(),
+                },
+            }],
+            ..FileFacts::default()
+        },
+        go_file("pkg/b/b.go", &[]),
+    ];
     let out = resolve(&facts, root.path());
     assert_eq!(
         out.edges,
@@ -443,21 +463,16 @@ fn vendored_go_mod_is_not_treated_as_an_in_repo_module() {
 // existence check must not retroactively apply here).
 // ----------------------------------------------------------------------------
 #[test]
-fn single_module_repo_matches_pre_fix_behavior_exactly() {
+fn an_unscanned_target_package_is_unknown_in_a_single_module_repo_too() {
     let root = fixture_root("example.com/app");
-    // No fact file lives at the root package dir ("") itself — yet the edge
-    // must still be produced, exactly like
-    // `import_of_the_module_root_package_resolves_to_the_root_directory`
-    // above, because a single-module repo takes the untouched original path.
+    // ONE rule for every Go repo, whatever its module count: an in-repo module
+    // prefix that lands on a package the scan never saw is the resolver's own
+    // error term. Emitting the edge anyway would invent a graph node with
+    // afferent coupling and no files behind it. A repo must not change
+    // resolution semantics the moment it gains a second go.mod.
     let facts = vec![go_file("cmd/main.go", &["example.com/app"])];
     let out = resolve(&facts, root.path());
-    assert_eq!(
-        out.edges,
-        vec![ResolvedEdge {
-            from: "cmd".to_string(),
-            to: String::new(),
-        }]
-    );
+    assert!(out.edges.is_empty(), "edges: {:?}", out.edges);
+    assert_eq!(out.unresolved_unknown, 1);
     assert_eq!(out.unresolved_external, 0);
-    assert_eq!(out.unresolved_unknown, 0);
 }
