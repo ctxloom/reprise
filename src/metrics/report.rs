@@ -34,11 +34,21 @@ use std::path::Path;
 /// Rust Ce is a floor, not a census.
 fn resolver_accuracy(lang: Lang) -> &'static str {
     match lang {
-        Lang::Go => "precision 0.92-1.00, recall 1.00 (oracle: go list)",
-        Lang::Python => "precision 1.00, recall 1.00 (oracle: importlib path arithmetic)",
-        Lang::C => "precision 1.00 (sampled, n=100), recall 1.00 (sampled, n=78)",
+        Lang::Go => {
+            "precision 0.92-1.00, recall 1.00 (oracle: go list; measured on gin, cobra — both \
+             single-module)"
+        }
+        Lang::Python => {
+            "precision 1.00, recall 1.00 (oracle: importlib path arithmetic; measured on flask, \
+             click)"
+        }
+        Lang::C => {
+            "precision 1.00 (sampled, n=100), recall 1.00 (sampled, n=78); measured on redis, curl"
+        }
         Lang::Rust => {
-            "precision ~1.00 (sampled, n=25), recall ~0.83-0.91 (glob re-exports unresolved)"
+            "precision ~1.00 (sampled, n=25), recall ~0.83-0.91 intra-crate (glob re-exports \
+             unresolved); measured on serde, ripgrep — cross-crate resolution is oracle-checked \
+             only, not in this recall figure"
         }
         Lang::TypeScript | Lang::Tsx | Lang::Kotlin => "no resolver",
     }

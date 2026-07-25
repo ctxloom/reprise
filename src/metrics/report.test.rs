@@ -380,3 +380,23 @@ fn a_file_that_is_not_utf8_is_counted_rather_than_silently_dropped() {
         "an unreadable file is not a node: {names:?}"
     );
 }
+
+#[test]
+fn every_error_bar_names_the_corpus_it_was_measured_on() {
+    // An accuracy figure is a statement about the corpus it was measured on,
+    // nothing more. Go's "recall 1.00" comes from gin and cobra, both
+    // SINGLE-module; printed beside a multi-module repo it invites a reader to
+    // assume a number nobody established there. Naming the corpus is what lets
+    // someone on a differently-shaped repo see the claim does not transfer.
+    let td = cycle_and_aggregate_repo();
+    let report = analyze_fixture(td.path());
+    assert!(!report.graph.is_empty());
+    for s in &report.graph {
+        assert!(
+            s.resolver_accuracy.contains("measured on"),
+            "{} states no corpus: {:?}",
+            s.lang,
+            s.resolver_accuracy
+        );
+    }
+}
