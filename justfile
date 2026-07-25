@@ -128,6 +128,12 @@ install-static: build-static
 # with only a few GB free; a full target build in the worktree (~6G) overflows
 # it as "No space left on device". $HOME is a real 588G disk. Override the base
 # with REPRISE_MUTANTS_DIR if $HOME is ever the constrained one.
+# TWO failure modes worth knowing, both silent:
+#  1. The scratch worktree is built from HEAD, so UNCOMMITTED tests are invisible
+#     here. Adding tests and re-running without committing reports the SAME score,
+#     which reads as "my tests killed nothing" rather than "cargo never saw them".
+#  2. Two of these must not run concurrently: each does `git worktree prune`, which
+#     can remove the other's in-use worktree and kill it mid-run. Run them serially.
 mutants-metrics module:
     #!/usr/bin/env bash
     set -euo pipefail
