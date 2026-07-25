@@ -1,5 +1,7 @@
 use super::*;
 use crate::metrics::history::{CommitSnapshot, HistorySection, PartitionPoint};
+use crate::metrics::layers::{LayerComparison, RankedPair};
+use crate::metrics::layers_report::LayerReportSection;
 use crate::metrics::report::{
     CohesionRecord, GraphSection, MetricsReport, NodeRecord, StatsSection,
 };
@@ -81,6 +83,7 @@ fn report() -> MetricsReport {
             },
         ],
         history: None,
+        layers: None,
     }
 }
 
@@ -306,6 +309,7 @@ fn a_report_with_nothing_measurable_says_so() {
         cohesion: vec![],
         graph: vec![],
         history: None,
+        layers: None,
     };
     let out = render_terminal(&empty, 10);
     assert!(!out.trim().is_empty());
@@ -370,5 +374,105 @@ fn an_empty_co_change_matrix_reports_the_walked_count_rather_than_nothing() {
     assert!(
         out.contains("1 commit"),
         "the walked count must be stated even with no pairs:\n{out}"
+    );
+}
+
+fn layers_section() -> Vec<LayerReportSection> {
+    vec![LayerReportSection {
+        lang: "rust".to_string(),
+        comparison: LayerComparison {
+            node_kind: "file",
+            agreement: [[3, 1, 2], [1, 5, 0], [2, 0, 4]],
+            extraction_candidates: vec![RankedPair {
+                a: "src/a.rs".to_string(),
+                b: "src/b.rs".to_string(),
+                static_weight: None,
+                cochange_weight: Some(4.0),
+                clone_weight: Some(12.0),
+            }],
+            dependency_removal_candidates: vec![RankedPair {
+                a: "src/c.rs".to_string(),
+                b: "src/d.rs".to_string(),
+                static_weight: Some(1.0),
+                cochange_weight: None,
+                clone_weight: None,
+            }],
+            dropped_cross_language: 6,
+            commits_covered: 200,
+        },
+    }]
+}
+
+#[test]
+fn layers_absent_by_default_prints_nothing() {
+    // `--layers` is off by default (WP7 is a hypothesis, never a build gate);
+    // a report nobody asked a comparison from must not grow a heading with
+    // nothing under it.
+    let out = render_terminal(&report(), 10);
+    assert!(!out.contains("layers"), "{out}");
+}
+
+#[test]
+fn layers_section_states_its_partition_granularity_and_commit_window() {
+    let mut r = report();
+    r.layers = Some(layers_section());
+    let out = render_terminal(&r, 10);
+    assert!(out.contains("rust"), "{out}");
+    assert!(out.contains("file"), "{out}");
+    assert!(
+        out.contains("200"),
+        "the co-change window (commits_covered) must be visible:\n{out}"
+    );
+    assert!(
+        out.contains('6'),
+        "the dropped-cross-language count must be visible:\n{out}"
+    );
+}
+
+#[test]
+fn layers_agreement_matrix_prints_every_cell() {
+    let mut r = report();
+    r.layers = Some(layers_section());
+    let out = render_terminal(&r, 10);
+    for n in ["3", "1", "2", "5", "0", "4"] {
+        assert!(out.contains(n), "matrix cell {n} missing:\n{out}");
+    }
+}
+
+#[test]
+fn extraction_and_dependency_removal_candidates_are_both_named_and_ranked() {
+    let mut r = report();
+    r.layers = Some(layers_section());
+    let out = render_terminal(&r, 10);
+    assert!(out.contains("src/a.rs"), "{out}");
+    assert!(out.contains("src/b.rs"), "{out}");
+    assert!(out.contains("src/c.rs"), "{out}");
+    assert!(out.contains("src/d.rs"), "{out}");
+    assert!(out.contains("extraction"), "{out}");
+    assert!(
+        out.contains("dependency") || out.contains("removal"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_partition_with_no_candidates_says_none_rather_than_omitting_the_line() {
+    let mut r = report();
+    r.layers = Some(vec![LayerReportSection {
+        lang: "go".to_string(),
+        comparison: LayerComparison {
+            node_kind: "package_dir",
+            agreement: [[0; 3]; 3],
+            extraction_candidates: vec![],
+            dependency_removal_candidates: vec![],
+            dropped_cross_language: 0,
+            commits_covered: 50,
+        },
+    }]);
+    let out = render_terminal(&r, 10);
+    let section = out.split("layers").nth(1).expect("layers section present");
+    assert!(
+        section.contains("none"),
+        "an absent finding must be stated, not omitted:\n{out}"
     );
 }

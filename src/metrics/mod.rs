@@ -22,6 +22,8 @@ pub mod facts;
 pub mod graph;
 pub mod history;
 pub mod lang;
+pub mod layers;
+pub mod layers_report;
 pub mod render;
 pub mod report;
 pub mod resolve;
