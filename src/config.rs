@@ -18,6 +18,42 @@ pub struct Config {
     pub baseline: BaselineCfg,
     pub cache: CacheCfg,
     pub memory: MemoryCfg,
+    pub metrics: MetricsCfg,
+}
+
+/// Structural-metrics knobs (`reprise metrics`). None of these enters
+/// [`crate::cache::key`]: they select which COMMITS a metrics run walks and
+/// which co-change pairs it reports, and change no extracted fingerprint — the
+/// key's contract is extraction-relevant config only (`src/cache.rs`). Feeding
+/// a metrics knob into it would silently invalidate every cached file the first
+/// time somebody tuned a report threshold.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MetricsCfg {
+    /// Commits touching more than this many files are dropped from the
+    /// co-change matrix and counted as bulk-refactor noise. A 200-file rename
+    /// or license-header sweep couples every pair inside it equally, which
+    /// swamps the real signal — the pairs that co-change because they encode
+    /// one decision. Dropped commits are reported, never silently discarded.
+    pub cochange_max_commit_files: u32,
+    /// Minimum number of commits two files must change together before the pair
+    /// is emitted. Two is the floor at which "changed together" is a pattern
+    /// rather than one shared edit.
+    pub cochange_min_support: u32,
+    /// Ceiling on `--history N`'s first-parent commit walk. The walk is bounded
+    /// so a metrics run on a decade-old repo cannot silently become an
+    /// afternoon's work.
+    pub history_max_commits: u32,
+}
+
+impl Default for MetricsCfg {
+    fn default() -> Self {
+        MetricsCfg {
+            cochange_max_commit_files: 50,
+            cochange_min_support: 2,
+            history_max_commits: 500,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -790,6 +826,49 @@ mod tests {
             let cfg: Config = toml::from_str(&toml).unwrap();
             assert!(cfg.validate().is_ok(), "should accept fold_min_repeats={n}");
         }
+    }
+
+    #[test]
+    fn metrics_defaults_are_pinned() {
+        // The three history/co-change knobs, defaulted so `reprise metrics` runs
+        // with zero config. `cochange_max_commit_files = 50` is the bulk-refactor
+        // cutoff (a 200-file rename commit couples every pair in it, which is
+        // noise, not co-change); `min_support = 2` is the floor at which "changed
+        // together" means anything at all; `history_max_commits = 500` caps the
+        // per-commit walk `--history N` can ask for.
+        let m = Config::default().metrics;
+        assert_eq!(m.cochange_max_commit_files, 50);
+        assert_eq!(m.cochange_min_support, 2);
+        assert_eq!(m.history_max_commits, 500);
+    }
+
+    #[test]
+    fn metrics_keys_never_enter_the_cache_key() {
+        // `cache::key`'s contract is "extraction-relevant config" (src/cache.rs).
+        // The metrics knobs change no extracted fingerprint — they select which
+        // COMMITS a metrics run walks and which pairs it reports. Feeding them
+        // into the key would invalidate every cached file whenever a metrics knob
+        // moved, and would do it silently.
+        let base = Config::default();
+        let mut moved = Config::default();
+        moved.metrics.cochange_max_commit_files = 7;
+        moved.metrics.cochange_min_support = 99;
+        moved.metrics.history_max_commits = 3;
+        assert_eq!(
+            crate::cache::key("src/lib.rs", "fn a() {}", &base),
+            crate::cache::key("src/lib.rs", "fn a() {}", &moved),
+        );
+    }
+
+    #[test]
+    fn metrics_table_loads_from_toml() {
+        let toml = "[metrics]\ncochange_min_support = 5\nhistory_max_commits = 42\n";
+        let cfg: Config = toml::from_str(toml).unwrap();
+        assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.metrics.cochange_min_support, 5);
+        assert_eq!(cfg.metrics.history_max_commits, 42);
+        // Unspecified keys keep their defaults (serde(default) on the table).
+        assert_eq!(cfg.metrics.cochange_max_commit_files, 50);
     }
 
     #[test]

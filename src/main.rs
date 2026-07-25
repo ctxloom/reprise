@@ -90,6 +90,29 @@ enum Command {
         #[arg(long)]
         verbose: bool,
     },
+    /// Structural metrics: LCOM4 cohesion per container, and dependency-graph
+    /// coupling (Martin Ca/Ce/I/A/D, cycles, propagation cost) per LANGUAGE
+    /// partition at that language's native granularity — Go by package
+    /// directory, everyone else by file. Report-only: exits 0 or 2, never 1.
+    /// Metrics is not a CI gate.
+    Metrics {
+        /// Repository root or directory to measure.
+        path: PathBuf,
+        /// Output format: terminal | json. The clone-report interchange formats
+        /// (sarif/cpd/jscpd) describe duplicate findings and have no place to
+        /// put a coupling metric.
+        #[arg(long, default_value = "terminal")]
+        format: String,
+        /// Show at most N rows per ranked list; 0 shows all
+        /// (config: [report] top, default 20).
+        #[arg(long)]
+        top: Option<usize>,
+        /// Measure a committed tree instead of the working copy. Read straight
+        /// from the object store — no checkout, no worktree, nothing left in
+        /// the scanned repo.
+        #[arg(long)]
+        at: Option<String>,
+    },
 }
 
 /// Exit-code epilogue for `check` help (spec §8 / DECISIONS.md D20f, D33).
@@ -217,6 +240,43 @@ fn run() -> anyhow::Result<i32> {
                 }
             }
             Ok(gate_code)
+        }
+        Command::Metrics {
+            path,
+            format,
+            top,
+            at,
+        } => {
+            let config = reprise::Config::load(&path)?;
+            let report = match at {
+                Some(rev) => {
+                    let source = reprise::source::GitSource::new(
+                        &path,
+                        reprise::source::GitRev::Ref(rev),
+                        &config,
+                    )?;
+                    reprise::metrics::report::analyze(&source, &config)?
+                }
+                None => reprise::metrics::report::analyze(
+                    &reprise::source::FsSource::new(&path),
+                    &config,
+                )?,
+            };
+            // Report-only: every path here exits 0, so a broken pipe
+            // (`reprise metrics . | head`) exits 0 too. Metrics must never grow
+            // a CI gate without that being decided as a product change.
+            match format.as_str() {
+                "terminal" => emit(
+                    &reprise::metrics::render::render_terminal(
+                        &report,
+                        top.unwrap_or(config.report.top),
+                    ),
+                    0,
+                )?,
+                "json" => emit(&format!("{}\n", serde_json::to_string_pretty(&report)?), 0)?,
+                other => bail!("unknown format `{other}` (expected: terminal, json)"),
+            }
+            Ok(0)
         }
     }
 }

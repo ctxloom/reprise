@@ -1,0 +1,184 @@
+//! Terminal rendering of a [`MetricsReport`]. JSON carries everything; this
+//! carries what a person reads without asking for it.
+//!
+//! The rendering rules that are not cosmetic:
+//!
+//! - **Every partition states its node granularity.** `cmd/serve` is a Go
+//!   package; `src/lib.rs` is a file. A reader who cannot tell will compare the
+//!   two.
+//! - **Uncovered languages are printed, not footnoted.** A repo whose
+//!   TypeScript nobody measured must not look measured.
+//! - **Edge counts print with their resolver's error bar.** Rust resolves ~0.85
+//!   of its in-repo import sites by measurement, so its Ce is a floor.
+//! - **The absence of a finding is printed too** ("cycles: none"). A missing
+//!   line reads as "not checked".
+
+use crate::metrics::report::{CohesionRecord, GraphSection, MetricsReport};
+use std::fmt::Write;
+
+/// Render for a terminal. `top` bounds each ranked list; `0` means all.
+pub fn render_terminal(report: &MetricsReport, top: usize) -> String {
+    let top = if top == 0 { usize::MAX } else { top };
+    let mut out = String::new();
+
+    let _ = writeln!(out, "reprise metrics: {}", report.root);
+    let _ = writeln!(out, "  {}", coverage_line(report));
+
+    if report.graph.is_empty() && report.cohesion.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n  no supported files found — metrics covers rust, python, go, and c"
+        );
+        return out;
+    }
+
+    render_cohesion(&mut out, &report.cohesion, top);
+    for section in &report.graph {
+        render_partition(&mut out, section, top);
+    }
+    out
+}
+
+fn coverage_line(report: &MetricsReport) -> String {
+    let s = &report.stats;
+    let measured = if s.files_by_lang.is_empty() {
+        "none".to_string()
+    } else {
+        join_counts(&s.files_by_lang)
+    };
+    let mut line = format!("files measured: {measured}");
+    // Only printed when nonzero — but never omitted when it is, because these
+    // are the files the numbers below do NOT describe.
+    if !s.unsupported_files_by_lang.is_empty() {
+        let _ = write!(
+            line,
+            " | not covered by metrics: {}",
+            join_counts(&s.unsupported_files_by_lang)
+        );
+    }
+    if s.files_generated > 0 {
+        let _ = write!(line, " | {} generated skipped", s.files_generated);
+    }
+    if s.files_unreadable > 0 {
+        let _ = write!(line, " | {} unreadable", s.files_unreadable);
+    }
+    line
+}
+
+fn join_counts(counts: &[(String, u32)]) -> String {
+    counts
+        .iter()
+        .map(|(name, n)| format!("{name} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Worst LCOM4 first. Containers with no defined LCOM4 (`methods < 2`) are not
+/// ranked: an absent measurement must not be rendered as a good score.
+fn render_cohesion(out: &mut String, records: &[CohesionRecord], top: usize) {
+    let mut ranked: Vec<&CohesionRecord> = records.iter().filter(|r| r.lcom4.is_some()).collect();
+    if ranked.is_empty() {
+        return;
+    }
+    ranked.sort_by(|a, b| {
+        b.lcom4
+            .cmp(&a.lcom4)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.container.cmp(&b.container))
+    });
+    let shown = ranked.len().min(top);
+    let _ = writeln!(
+        out,
+        "\ncohesion — LCOM4, worst first ({shown} of {}, file-local scope):",
+        ranked.len()
+    );
+    for r in ranked.iter().take(top) {
+        let _ = writeln!(
+            out,
+            "  LCOM4 {}  {} {} ({} methods, lines {}-{})",
+            r.lcom4.unwrap_or_default(),
+            r.file,
+            r.container,
+            r.methods,
+            r.span.0,
+            r.span.1
+        );
+    }
+}
+
+fn render_partition(out: &mut String, section: &GraphSection, top: usize) {
+    let _ = writeln!(
+        out,
+        "\ncoupling — {} ({} nodes, {} granularity):",
+        section.lang,
+        section.nodes.len(),
+        section.node_kind
+    );
+    // Propagation cost counts the transitive-closure diagonal by convention
+    // (graph.rs), so an edgeless N-node partition scores 1/N — 1.00 for a single
+    // file. That is the floor of the definition, not a property of this repo,
+    // and printing it as a score reads as "everything depends on everything".
+    let propagation = if section.edge_count == 0 {
+        "n/a (no edges resolved)".to_string()
+    } else {
+        format!("{:.2}", section.propagation_cost)
+    };
+    let _ = writeln!(
+        out,
+        "  {} files, {} edges, propagation cost {propagation}; unresolved: {} external, {} unknown",
+        section.files, section.edge_count, section.unresolved_external, section.unresolved_unknown
+    );
+    let _ = writeln!(out, "  resolver accuracy: {}", section.resolver_accuracy);
+
+    if section.cyclic_sccs.is_empty() {
+        let _ = writeln!(out, "  dependency cycles: none");
+    } else {
+        let _ = writeln!(
+            out,
+            "  dependency cycles: {} ({} shown)",
+            section.cyclic_sccs.len(),
+            section.cyclic_sccs.len().min(top)
+        );
+        for scc in section.cyclic_sccs.iter().take(top) {
+            let _ = writeln!(out, "    {}", scc.join(" <-> "));
+        }
+    }
+
+    // A node with no edges has `I = 0` BY DEFINITION (graph.rs), so its
+    // `D = |A + I - 1|` is mechanically 1.00 — the maximum. Ranking those puts
+    // every isolated file at the top and pushes the genuinely distant nodes off
+    // the list: an absent measurement rendered as the worst possible score,
+    // exactly the failure the `methods < 2` cohesion rule avoids. They are
+    // counted rather than hidden, because an unconnected file is its own finding.
+    let mut ranked: Vec<_> = section.nodes.iter().filter(|n| n.ca + n.ce > 0).collect();
+    let unconnected = section.nodes.len() - ranked.len();
+    ranked.sort_by(|a, b| {
+        b.distance
+            .partial_cmp(&a.distance)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.node.cmp(&b.node))
+    });
+    if ranked.is_empty() {
+        let _ = writeln!(
+            out,
+            "  no intra-repo dependencies resolved: all {} nodes unconnected",
+            section.nodes.len()
+        );
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "  furthest from the main sequence (D; {unconnected} unconnected excluded):"
+    );
+    for n in ranked.iter().take(top) {
+        let _ = writeln!(
+            out,
+            "    D {:.2}  I {:.2}  A {:.2}  Ca {}  Ce {}  types {}  {}",
+            n.distance, n.instability, n.abstractness, n.ca, n.ce, n.types_declared, n.node
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "render.test.rs"]
+mod render_tests;
