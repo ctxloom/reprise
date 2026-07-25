@@ -1600,3 +1600,41 @@ cross-crate production-code parallels with no static edge (`pcre2::matcher` vs
 `regex::matcher`, `printer::json` vs `printer::standard`/`summary`, `flags/doc/help.rs` vs
 `flags/doc/man.rs`) rather than test-fixture boilerplate alone. Recorded as data in the
 pre-registration file, not as a verdict.
+
+## D61 — WP7's usefulness verdict: the head of the ranking holds, but 69% of the tail is a resolver artifact (2026-07-25)
+
+Coordinator's judgement on WP7's pre-registered check (escalation #3;
+pre-registration at `sessions/gaunt-moot-floss/wp7-prereg.md`, written before the run).
+**The build gates on none of this** — WP7 is mechanics-gated only, by design.
+
+**Against the pre-registered failure conditions, the hypothesis is NOT refuted.** None of
+the four fired: the static layer is not degenerate (162 pairs over 110 files, 185 edges),
+`commits_covered` is 498 rather than a shallow window, no top-15 pair looks like
+commit-authorship noise, and the list is not all test/fixture boilerplate. The
+pre-registered POSITIVE condition is met: `crates/core/flags/doc/help.rs <-> man.rs`
+(clone 331), the `printer::json`/`standard`/`summary` family (207/106/42), and
+`pcre2::matcher <-> regex::matcher` (118) are parallel implementations with no static
+edge — the shape a maintainer would plausibly consolidate.
+
+**But a confound the pre-registration did not consider, found by measuring the output:**
+the Rust resolver treats each workspace member as an independent crate root, so it never
+resolves cross-crate edges at all. Every cross-crate pair is therefore "statically
+independent" BY CONSTRUCTION, not because the code is decoupled. Counted on ripgrep:
+
+| extraction candidates | count | share |
+|---|---|---|
+| cross-crate (static layer cannot connect these) | 207 | **69%** |
+| same-crate (genuinely statically independent) | 91 | 31% |
+
+The ranking's HEAD survives — 4 of the top 5 by clone weight are same-crate — which is why
+the verdict is "useful, with a caveat" rather than "degenerate". But a reader working down
+the list past the first few entries is reading a resolver limitation as a finding, and the
+report currently presents both kinds identically.
+
+**Decision:** WP7 ships as-is (it gates nothing, and the head of the ranking is real). The
+cross-crate/same-crate distinction is NOT implemented here: "compilation unit" is a
+per-language notion, and forcing a shared cross-language version of it is the convergence
+this project stops on when it turns costly (CLAUDE.md axis 2). The next measurement, before
+any second repo is read as confirmation, is to mark each pair with whether the static layer
+could have connected it — an honesty fix of the same kind as excluding unconnected nodes
+from the D ranking, and one this table now quantifies rather than assumes.
