@@ -1477,3 +1477,39 @@ is insufficient alone. S0.3 unchanged: no gix (subprocess git ~4% of wall).
 
 The harness (`just s0-history`) measures all four walks (naive/OID/facts/facts-memo) so the
 WP6 implementation can re-confirm the real facts-memo number, not the proxy.
+
+## D58 — WP4 resolvers: all four wave-1 languages ship; S0.1 measured (2026-07-24)
+
+Every wave-1 Tier-2 resolver clears the §8.1 gate (precision >= 0.90 AND recall >= 0.60).
+Go and Python were gated by full-coverage automated oracles; C and Rust by hand-labelled
+samples against the real corpus (the user chose full sampling over lighter proxies).
+
+| Lang | precision | recall | oracle | mutation |
+|---|---|---|---|---|
+| Go | gin 0.92, cobra 1.00 | 1.00 | `go list` (±`-test`) | 100% |
+| Python | flask 1.00, click 1.00 | 1.00 | `importlib` path arithmetic | 100% |
+| C | 1.00 (n=100) | 1.00 (n=78) | hand-labelled, redis+curl | 100% |
+| Rust | ~1.00 (n=25 hand + full-pop screen) | ~0.83–0.91 | hand-labelled, serde+ripgrep | 100% |
+
+**The systemic bug S0.1 caught (all four):** every resolver assumed relative `FileFacts.file`,
+but production sources hand out ABSOLUTE paths. Edges came out absolute (C, Rust) or
+absolute-from/relative-to (Go, Python) — internally inconsistent and invisible across WP7's
+root-relative layers (§4.2). Only real-corpus S0.1 exposed it (0% precision on gin before
+the fix); unit tests with relative fixtures all passed. All four now strip root, each with
+an absolute-path regression test.
+
+**Rust bare-module fix (found by hand-labelling serde):** `use crate::{bound, dummy, ...}`
+collapsed to the crate root `lib.rs` instead of the sibling module files — a mis-target AND
+a recall loss. The non-glob walk now descends into a trailing segment that names a literal
+`mod`-declared child. Recovered 29 serde edges. The initial 0.894 precision estimate was a
+MIS-ASSESSMENT: the remaining crate-root edges are correct (`crate::private` is a `struct`
+defined in lib.rs, not a module), so post-fix precision is ~1.00, not 0.90.
+
+**Rust `super::` is deliberately unresolved** (the agent's call, confirmed): WP3's flat
+`ImportFact` cannot tell `use super::*` inside an inline `mod tests {}` from a real top-level
+`super::`, so resolving it would forge a false edge on every file with unit tests. It is
+9% of serde's in-repo sites, 17% of ripgrep's — the dominant recall loss, and why Rust
+recall is ~0.85 rather than ~1.0. A bounded, measured recall trade for precision.
+
+**Precision fixes shared across resolvers (D54-consistent):** testdata dirs are not Go
+packages; a package/file importing itself emits no self-edge (Go and Python both).
