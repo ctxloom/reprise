@@ -35,8 +35,8 @@ use std::path::Path;
 fn resolver_accuracy(lang: Lang) -> &'static str {
     match lang {
         Lang::Go => {
-            "precision 0.92-1.00, recall 1.00 (oracle: go list; measured on gin, cobra — both \
-             single-module)"
+            "precision 0.92-1.00 recall 1.00 single-module (gin, cobra); precision 0.99 recall \
+             0.95 multi-module (etcd) — oracle: go list -test"
         }
         Lang::Python => {
             "precision 1.00, recall 1.00 (oracle: importlib path arithmetic; measured on flask, \

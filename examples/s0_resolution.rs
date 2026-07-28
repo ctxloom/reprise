@@ -125,6 +125,14 @@ fn collect_facts(
             continue;
         }
         if let Some(text) = src.read(&path) {
+            // The SAME generated-file skip the shipped assembly applies
+            // (`metrics::report::analyze_with`). Without it this harness
+            // measures a superset of what ships and reports accuracy for a
+            // file set no user ever scans — measured on etcd: 2064 edges here
+            // against 2060 from `reprise metrics`.
+            if reprise::walk::is_generated(&text, &cfg) {
+                continue;
+            }
             facts.push(mlang::extract(&path, &text, lang));
         }
     }
@@ -139,21 +147,57 @@ fn go_oracle(root: &Path, with_test: bool) -> anyhow::Result<BTreeSet<(String, S
     // TestImports is a separate field; join it in only for the -test oracle so
     // the difference between the two runs is exactly the test-file edges.
     let fmt = if with_test {
-        "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}} {{join .TestImports \" \"}}"
+        // XTestImports too: Go's convention for black-box tests is an EXTERNAL
+        // test package (`package foo_test`), and `go list` reports its imports
+        // in a THIRD field. Joining only Imports+TestImports leaves those edges
+        // out of the oracle, so a correct edge we emit reads as a false
+        // positive — measured on etcd, where `server/storage/backend`'s tests
+        // are all `package backend_test`.
+        "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}} {{join .TestImports \" \"}} {{join .XTestImports \" \"}}"
     } else {
         "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}"
     };
-    let out = Command::new("go")
-        .arg("-C")
-        .arg(root)
-        .args(["list", "-deps", "-f", fmt, "./..."])
-        .output()?;
+    // `./...` matches only the CURRENT module's packages, so one run at the
+    // repo root leaves every sibling module nothing in the root module imports
+    // completely unlisted — measured on etcd: 13 packages listed against the
+    // 174 the scan sees, with the whole `cache` module absent. That understates
+    // the oracle and turns correct cross-module edges into phantom false
+    // positives (it read as precision 0.504). One run per in-repo module,
+    // unioned, is what makes this oracle full-coverage on a workspace.
+    let mut text = String::new();
+    let mut failed: Vec<String> = Vec::new();
+    for dir in module_dirs(root) {
+        let out = Command::new("go")
+            .arg("-C")
+            .arg(&dir)
+            .args(["list", "-deps", "-f", fmt, "./..."])
+            .output()?;
+        if out.status.success() {
+            text.push_str(&String::from_utf8_lossy(&out.stdout));
+        } else {
+            // Never skipped silently: an unlistable module is missing oracle
+            // coverage, and unreported it looks exactly like a resolver error.
+            failed.push(format!(
+                "{}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+            ));
+        }
+    }
     anyhow::ensure!(
-        out.status.success(),
-        "go list failed (needs network + a resolvable go.mod): {}",
-        String::from_utf8_lossy(&out.stderr)
+        !text.is_empty(),
+        "go list produced nothing (needs network + a resolvable go.mod); failures: {failed:?}"
     );
-    let text = String::from_utf8_lossy(&out.stdout);
+    if !failed.is_empty() {
+        println!(
+            "# WARNING: {} module(s) could not be listed, so the oracle is INCOMPLETE and precision is a floor: {:?}",
+            failed.len(),
+            failed
+        );
+    }
 
     // Pass 1: import-path → dir, for every package go saw.
     let mut dir_of = std::collections::HashMap::new();
@@ -226,6 +270,36 @@ fn ratio(num: usize, den: usize) -> f64 {
     } else {
         num as f64 / den as f64
     }
+}
+
+/// Every directory under `root` holding a `go.mod`, vendored trees excluded —
+/// the set of independent `go list` universes this repo contains. A
+/// single-module repo yields exactly `[root]`, so its measurement is unchanged.
+fn module_dirs(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        if dir.file_name().is_some_and(|n| n == "vendor") {
+            return;
+        }
+        if dir.join("go.mod").is_file() {
+            out.push(dir.to_path_buf());
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir()
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            {
+                walk(&p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out
 }
 
 fn rel(root: &Path, p: &Path) -> Option<String> {

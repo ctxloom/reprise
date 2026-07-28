@@ -392,9 +392,15 @@ fn every_error_bar_names_the_corpus_it_was_measured_on() {
     let report = analyze_fixture(td.path());
     assert!(!report.graph.is_empty());
     for s in &report.graph {
+        // Assert the PROPERTY (a corpus is named), not a magic phrase — the
+        // wording differs per language, but every bar must say what it was
+        // measured on.
+        const CORPORA: &[&str] = &[
+            "gin", "cobra", "etcd", "flask", "click", "redis", "curl", "serde", "ripgrep",
+        ];
         assert!(
-            s.resolver_accuracy.contains("measured on"),
-            "{} states no corpus: {:?}",
+            CORPORA.iter().any(|c| s.resolver_accuracy.contains(c)),
+            "{} names no corpus: {:?}",
             s.lang,
             s.resolver_accuracy
         );
