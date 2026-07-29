@@ -1931,3 +1931,56 @@ stays a human judgement — so `--layers` remains off by default and gates nothi
 side-prediction was flatly wrong and is recorded as such in the pre-registration
 (`rafthttp <-> etcdserver` was predicted absent from the dependency-removal list; it appears
 at static 7.00), which is the point of writing predictions down.
+
+## D68 — Rust cross-crate resolution now has an automated oracle; and the oracle-coverage bug appears a THIRD time (2026-07-29)
+
+D63 shipped cross-crate Rust resolution validated only by an ad-hoc check. `just s0-resolution
+rust-xcrate <repo>` now measures that slice repeatably against `cargo metadata --no-deps`
+(chosen over hand TOML parsing because cargo resolves `{ workspace = true }` path-dependency
+inheritance for free; `--no-deps` means no registry contact, verified `--offline`). The
+shipped resolver still reads `Cargo.toml` as TEXT only — the toolchain runs in the oracle,
+which is exactly D-M1's allowance.
+
+**The recurring defect, now three for three.** D59: the S0.2 harness simulated the memo it
+gated. D65: `go list ./...` at the root covered only the root module. Here: a single
+`cargo metadata --no-deps` at the root sees only ONE workspace, and ripgrep's `fuzz/` crate
+declares its own (`# Prevent this from interfering with workspaces`) and is absent from the
+root `members` list — verified by hand. It has a real `globset` path-dependency and
+`fuzz_targets/fuzz_glob.rs` really does `use globset::Glob;`. Root-only metadata never saw
+it, so a correct edge scored as the run's ONLY false positive. Fixed as Go's was: one
+`cargo metadata` per manifest-holding directory, unioned. ripgrep went 11 -> 12 crates,
+18 -> 19 declared pairs, precision 0.972 -> **1.000**.
+
+Three separate measurement instruments have now failed the same way — each assumed one root
+where the repo had several, exactly the assumption whose failure in the RESOLVERS this work
+spent D63/D64/D66 fixing. The instruments deserve the same suspicion as the code they judge.
+
+| corpus | crates | declared pairs | cross-crate edges | precision | declared-pair coverage (PROXY, not recall) |
+|---|---:|---:|---:|---:|---:|
+| ripgrep | 12 | 19 | 36 | **1.000** | 0.947 (18/19) |
+| serde | 6 | 9 | 150 | **1.000** | 0.444 (4/9) |
+
+Zero false positives on either corpus; §8.1 precision gate PASSES on both. Crate and pair
+counts were reconciled against hand greps, and I re-ran both measurements independently.
+
+**Coverage is NOT recall, and the harness says so in its own output.** The declared graph is
+crate-level while our edges are file-level, so "how many real cross-crate edges exist" is not
+derivable from it. Coverage answers only "does each declared dependency have at least one
+edge", and every uncovered pair was inspected by hand rather than averaged away:
+
+- `ripgrep -> grep-index` — a REAL resolver miss with a newly-quantified cause:
+  `grep_index::Index` is referenced only through fully-qualified inline paths, never a
+  `use grep_index::...;`. WP3's import extraction captures `use`/`mod`/`extern crate` only.
+  This is the same root cause measured earlier on the `as`-alias gap, where 85 of 86 facade
+  references turned out to be fully-qualified expression paths rather than imports. The gap
+  is **fully-qualified path references**, of which alias re-exports are one symptom.
+- serde's five are D44 blind spots by design, spot-verified: `serde -> serde_core` is a
+  `pub use serde_core::{...}` sitting INSIDE the `crate_root!` `macro_rules!` body (confirmed
+  by reading the enclosing construct), plus doc-comment/doctest-only references and one
+  derive-generated dependency whose source never spells the crate name.
+
+**D58's Rust figure is still not restated as a combined number.** The cross-crate slice now
+has measured precision (1.000, two corpora); intra-crate recall remains hand-labelled at
+~0.83-0.91. Merging them would require the hand-labelling protocol D58 used, extended to
+cross-crate sites. The report's Rust accuracy bar already says cross-crate is oracle-checked
+rather than folded into the recall figure, and that stays true.
