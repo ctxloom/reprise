@@ -237,6 +237,93 @@ Exit codes: **0** clean · **1** findings at or above `--fail-on` · **2** usage
 runtime error. `--fail-on <tier>` (or `[report] fail_on`) sets the gate; `none`
 disables it.
 
+## Structural metrics
+
+`reprise metrics` is a **separate, report-only** pass over the same tree-sitter
+substrate the clone tiers use. It answers a different question — not "what is
+duplicated?" but "how is this code coupled, and how cohesive is it?"
+
+```
+reprise metrics <path> [--format terminal|json] [--top N]
+                       [--at <git-ref>] [--history <N>] [--layers]
+```
+
+Exit codes: **0** or **2** — **never 1**. A coupling number is not a CI gate, and
+metrics must never become one.
+
+```
+reprise metrics: .
+  files measured: rust 150, python 1
+
+cohesion — LCOM4, worst first (3 of 50, file-local scope):
+  LCOM4 28  src/lang/go.rs GoProfile (28 methods, lines 81-309)
+
+coupling — rust (150 nodes, file granularity):
+  150 files, 368 edges, propagation cost 0.06; unresolved: 432 external, 242 unknown
+  resolver accuracy: precision ~1.00 (sampled, n=25), recall ~0.83-0.91 intra-crate ...
+  dependency cycles: 2 (2 shown)
+    src/ir/edit.rs <-> src/ir/pass.rs
+  furthest from the main sequence (D; 35 unconnected excluded):
+    D 1.00  I 0.00  A 0.00  Ca 51  Ce 0  types 14  src/config.rs
+```
+
+**What the numbers are.** `LCOM4` counts a container's disjoint
+method/field components — how many separate responsibilities share one type.
+`Ca`/`Ce` are afferent/efferent coupling, `I = Ce/(Ca+Ce)` instability,
+`A` abstractness, and `D = |A+I-1|` distance from Martin's main sequence.
+Propagation cost is the density of the transitive-closure matrix: the fraction of
+the partition a change can reach.
+
+**One graph per language, at that language's own granularity.** Go's node is the
+package DIRECTORY; every other language's is the file, and each section states
+which (`file` / `package_dir`). Partitions are never pooled — a Rust node and a Go
+node are not comparable, and the report will not pretend otherwise.
+
+### It refuses to print a number nobody measured
+
+Most of the design here is about not overstating. A reader acting on these numbers
+should be able to tell a measurement from its absence:
+
+- A container with fewer than two methods has **no defined LCOM4**, so it is not
+  ranked — an absent measurement is not a good score.
+- A node with no edges has `I = 0` by definition, so its `D` is mechanically
+  `1.00` — the maximum. Those are **excluded from the distance ranking and
+  counted** (`35 unconnected excluded`), so the genuinely distant nodes are not
+  buried under files nothing measured.
+- Propagation cost prints `n/a` when no edges resolved, because its diagonal
+  convention floors an edgeless N-node partition at `1/N` — that is the definition,
+  not a property of your repo.
+- `unresolved` splits **external** (std lib or a registry dependency — a scope
+  decision) from **unknown** (an import the resolver should have resolved and
+  could not — its own error term). They are never conflated.
+- Every partition prints its resolver's measured **precision/recall and the corpus
+  they came from**, because an accuracy figure is only a statement about what it
+  was measured on.
+- A language with no resolver yet is **counted as uncovered, never scored** — it
+  would otherwise render as a perfectly cohesive, zero-coupling partition.
+
+### History and co-change
+
+`--history N` walks the last N first-parent commits, reading each tree straight
+from the git object store — no checkout, no worktree, nothing written into the
+scanned repo. It reports a per-commit metric series plus the file-level co-change
+matrix over the same window: which files keep changing together. Bulk commits above
+`[metrics] cochange_max_commit_files` are dropped as refactor noise and **counted**,
+so a thin matrix can be told from an excluded one.
+
+### `--layers` is a hypothesis, not a result
+
+`--layers` compares three views of "these two belong together" — static
+dependencies, co-change, and clone groups — and ranks where they DISAGREE:
+clone- or co-change-coupled but statically independent (an extraction candidate),
+or statically coupled but rarely co-changing (a dependency-removal candidate). It
+also prints the 3×3 agreement matrix so the layers' overlap is a number rather than
+an impression.
+
+This is **explicitly unvalidated**. It is off by default, gates nothing, and its
+usefulness is being tested against pre-registered predictions on real repositories
+(`DECISIONS.md` D61, D63). Treat its output as a lead, not a finding.
+
 ## Tier taxonomy
 
 Findings are labelled by tier, in descending confidence — this is also the CI-gate

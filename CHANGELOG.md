@@ -11,6 +11,40 @@ deviation from the spec is in [`DECISIONS.md`](DECISIONS.md).
 The initial implementation, built in four phases against the Rev 9 spec
 (`docs/PLAN.md`). Not yet published to crates.io (license pending — DECISIONS.md D33).
 
+### Structural metrics — the `metrics` command
+- New report-only `reprise metrics <path>` with `--format terminal|json`, `--top N`,
+  `--at <git-ref>`, `--history <N>`, and `--layers`. Exits 0 or 2, never 1: a coupling
+  number is not a CI gate.
+- LCOM4 cohesion per container, and per-language dependency-graph coupling (Martin
+  Ca/Ce/I/A/D, cycles, propagation cost) at each language's native granularity — Go by
+  package directory, everyone else by file, never pooled across languages.
+- `--history N` reads each commit's tree from the git object store (no checkout, no
+  worktree) and reports a per-commit metric series plus the file-level co-change matrix.
+  Affordable because extracted facts are memoized by (blob oid, path): 209x a cold scan
+  without it, 9.0x with it (D59).
+- `--layers` compares static/co-change/clone coupling and ranks the disagreements. Off
+  by default and explicitly unvalidated — a hypothesis under pre-registered testing
+  (D61, D63), never a gate.
+- Reporting refuses to print a number nobody measured: no LCOM4 below two methods, no
+  distance ranking for edgeless nodes (excluded and counted), `n/a` propagation cost
+  when nothing resolved, `external` kept distinct from `unknown`, resolver accuracy
+  printed with the corpus it was measured on, and languages without a resolver counted
+  as uncovered rather than scored.
+
+### Resolver fixes found while building the above
+- **Rust**: in-repo workspace path dependencies produced no edge and were counted
+  `unresolved_external` — "not a failure" — hiding real coupling. Now resolved
+  across crates; ripgrep 185 -> 228 edges, 0 false positives against the declared
+  dependency graph (D63).
+- **Go**: the same defect at larger scale — a multi-module repo resolved almost
+  nothing. etcd 2 -> 2060 edges with 0 oracle false positives, and one semantics for
+  every repo rather than a fork on module count (D64).
+- **Python**: the mirror defect — a fixture or vendored package copy could shadow the
+  real one, silently emitting a false edge into fixture code. An ambiguous import is
+  now the resolver's error term, matching C, which already refused to guess (D66).
+- All four wave-1 resolvers audited against the same question: what happens when a
+  repo has more than one root (D66).
+
 ### Phase 1 — skeleton + exact tier (Rust, Python)
 - tree-sitter parsing, unit extraction, and normalization (strip/loop-decompose/
   abstract identifiers+literals/dead-syntax); whole-unit Merkle structural hash and
