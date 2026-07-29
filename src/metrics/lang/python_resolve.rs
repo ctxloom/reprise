@@ -258,10 +258,29 @@ fn resolve_absolute(index: &Index, components: &[String]) -> Resolution {
     let Some(first) = components.first() else {
         return Resolution::Unknown;
     };
+    // Every root that can resolve this import is consulted, not just the first.
+    // Two roots resolving it to DIFFERENT files is genuine ambiguity — which one
+    // Python reaches depends on `sys.path` ordering, which a buildless resolver
+    // cannot know — so it is the resolver's own error term, never a guess.
+    // Taking the longest root silently sent an `import foo.thing` to a
+    // `tests/fixtures/foo/` copy instead of the real top-level `foo/`, a false
+    // edge redirecting a real dependency into fixture code. C already refuses
+    // the same shape (two `util.h` for one `#include "util.h"`).
+    //
+    // Roots resolving to the SAME file are not ambiguous — that is one answer
+    // reached twice.
+    let mut resolved: Option<String> = None;
     for root in &index.roots {
         if let Some(path) = resolve_path(root, components, index) {
-            return Resolution::Edge(path);
+            match &resolved {
+                None => resolved = Some(path),
+                Some(seen) if *seen == path => {}
+                Some(_) => return Resolution::Unknown,
+            }
         }
+    }
+    if let Some(path) = resolved {
+        return Resolution::Edge(path);
     }
     for root in &index.roots {
         if root_claims(root, first, index) {

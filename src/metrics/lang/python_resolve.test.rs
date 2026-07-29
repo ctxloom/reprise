@@ -474,3 +474,77 @@ fn a_package_init_importing_from_itself_emits_no_self_edge() {
         out.edges
     );
 }
+
+/// Two discovered roots both providing a top-level package of the SAME name is
+/// genuinely ambiguous: which one an `import foo.thing` reaches depends on
+/// `sys.path` ordering, which no buildless resolver can know. Picking the
+/// longest root silently sent the edge to a TEST FIXTURE copy
+/// (`tests/fixtures/foo/`) instead of the real top-level `foo/` — a false edge
+/// that redirects a real dependency into fixture code, reported with full
+/// confidence. C already refuses this exact shape (two `util.h` for one
+/// `#include "util.h"` counts unknown); Python must too. "What cannot be
+/// resolved without a build is counted, never guessed."
+#[test]
+fn two_roots_claiming_one_package_is_unknown_not_a_guessed_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    for rel in [
+        "foo/__init__.py",
+        "foo/thing.py",
+        "tests/fixtures/foo/__init__.py",
+        "tests/fixtures/foo/thing.py",
+        "app/__init__.py",
+        "app/main.py",
+    ] {
+        touch(dir.path(), rel);
+    }
+    let facts = vec![
+        file_with("app/main.py", vec![import(0, Some("foo.thing"), false)]),
+        file_with("foo/__init__.py", vec![]),
+        file_with("foo/thing.py", vec![]),
+        file_with("tests/fixtures/foo/__init__.py", vec![]),
+        file_with("tests/fixtures/foo/thing.py", vec![]),
+        file_with("app/__init__.py", vec![]),
+    ];
+    let out = resolve(&facts, dir.path());
+    assert!(
+        edges(&out).is_empty(),
+        "ambiguous import must not become a guessed edge: {:?}",
+        edges(&out)
+    );
+    assert_eq!(out.unresolved_unknown, 1, "counted as the error term");
+    assert_eq!(out.unresolved_external, 0, "it is in-repo, not external");
+}
+
+/// The unambiguous case must keep resolving: one root claiming the package is
+/// a real answer, not a coin flip, and a src-layout root deeper than the scan
+/// root is still the ONLY claimant.
+#[test]
+fn a_single_claiming_root_still_resolves_including_src_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    for rel in [
+        "projects/foo/src/foo/__init__.py",
+        "projects/foo/src/foo/thing.py",
+        "projects/bar/src/bar/__init__.py",
+        "projects/bar/src/bar/main.py",
+    ] {
+        touch(dir.path(), rel);
+    }
+    let facts = vec![
+        file_with(
+            "projects/bar/src/bar/main.py",
+            vec![import(0, Some("foo.thing"), false)],
+        ),
+        file_with("projects/foo/src/foo/__init__.py", vec![]),
+        file_with("projects/foo/src/foo/thing.py", vec![]),
+        file_with("projects/bar/src/bar/__init__.py", vec![]),
+    ];
+    let out = resolve(&facts, dir.path());
+    assert_eq!(
+        edges(&out),
+        vec![(
+            "projects/bar/src/bar/main.py".to_string(),
+            "projects/foo/src/foo/thing.py".to_string()
+        )]
+    );
+    assert_eq!(out.unresolved_unknown, 0);
+}
