@@ -368,6 +368,81 @@ fn rust_xcrate(root: &Path) -> anyhow::Result<()> {
             println!("  {a} -> {b}");
         }
     }
+
+    // ---- cross-crate RECALL over `use`-statement sites -------------------
+    //
+    // A REAL recall figure for this slice, not the coverage proxy above. The
+    // denominator is enumerated independently of the resolver: every
+    // `use <ident>::` statement whose leading ident names an in-repo crate
+    // OTHER than the one the file belongs to. That is a genuine ground truth
+    // and NOT a reimplementation of resolution — it never decides WHICH file in
+    // the target crate the import reaches (the resolver's actual job), only
+    // that a dependency from this file into that crate exists and should have
+    // produced some edge.
+    //
+    // Two stated limits, so the number is read correctly:
+    //  - Line comments are stripped, so doc-comment references do not inflate
+    //    the denominator. `use` statements inside `macro_rules!` bodies DO
+    //    remain in it, and are invisible to extraction by design (D44), so this
+    //    figure is a FLOOR on cross-crate recall, not a ceiling.
+    //  - It measures `use`-statement sites only. A dependency spelled solely as
+    //    a fully-qualified inline path is a different gap, measured separately.
+    let ident_to_name: HashMap<String, String> = graph
+        .dir_to_name
+        .values()
+        .map(|n| (n.replace('-', "_"), n.clone()))
+        .collect();
+    let mut emitted: BTreeSet<(String, String)> = BTreeSet::new();
+    for e in &out.edges {
+        let to_dir = owning_crate_dir(root, &e.to, &mut dir_cache);
+        if let Some(name) = graph.dir_to_name.get(&to_dir) {
+            emitted.insert((e.from.clone(), name.clone()));
+        }
+    }
+    let mut sites: BTreeSet<(String, String)> = BTreeSet::new();
+    for f in &facts {
+        let rel = resolve::node_file(&f.file, root);
+        let own_dir = owning_crate_dir(root, &rel, &mut dir_cache);
+        let own_name = graph.dir_to_name.get(&own_dir);
+        let Ok(text) = std::fs::read_to_string(&f.file) else {
+            continue;
+        };
+        for line in text.lines() {
+            let code = line.split("//").next().unwrap_or("").trim();
+            let rest = code
+                .strip_prefix("pub use ")
+                .or_else(|| code.strip_prefix("use "));
+            let Some(rest) = rest else { continue };
+            let ident: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+                .collect();
+            if ident.is_empty() || !rest[ident.len()..].starts_with("::") {
+                continue;
+            }
+            if let Some(target) = ident_to_name.get(&ident)
+                && Some(target) != own_name
+            {
+                sites.insert((rel.clone(), target.clone()));
+            }
+        }
+    }
+    let found = sites.iter().filter(|s| emitted.contains(s)).count();
+    let recall = ratio(found, sites.len());
+    println!(
+        "cross-crate RECALL over `use`-statement sites = {recall:.3}  ({found}/{} file->crate dependencies emitted an edge)",
+        sites.len()
+    );
+    println!(
+        "  (denominator enumerated from source independently of the resolver; `macro_rules!` bodies included, so this is a FLOOR)"
+    );
+    let missed: Vec<_> = sites.difference(&emitted).collect();
+    if !missed.is_empty() {
+        println!("  missed sites ({}), inspect by hand:", missed.len());
+        for (f, c) in missed.iter().take(12) {
+            println!("    {f} -> {c}");
+        }
+    }
     Ok(())
 }
 
