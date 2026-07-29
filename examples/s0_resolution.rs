@@ -14,13 +14,17 @@
 //!
 //! Usage: `just s0-resolution <lang> <repo>`. Go has a full-coverage automated
 //! oracle (`go list`); C and Rust use committed hand-labelled samples (not this
-//! harness); Python's importlib oracle is a sibling mode.
+//! harness); Python's importlib oracle is a sibling mode. `rust-xcrate` is a
+//! different shape of report entirely: it measures ONLY Rust's cross-crate
+//! edges (D63) against an automated declared-dependency oracle, reporting
+//! precision plus a declared-dependency COVERAGE proxy (never called
+//! recall) — see `rust_xcrate`'s doc comment.
 
 use reprise::config::Config;
 use reprise::lang::Lang;
 use reprise::metrics::{lang as mlang, resolve};
 use reprise::source::{ContentSource, FsSource};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,6 +33,14 @@ fn main() -> anyhow::Result<()> {
     let lang_arg = args.next().expect("usage: s0_resolution <lang> <repo>");
     let repo = args.next().expect("usage: s0_resolution <lang> <repo>");
     let root = std::fs::canonicalize(&repo)?;
+    // `rust-xcrate` measures only the cross-crate slice of the Rust resolver
+    // against an automated declared-dependency oracle (D63) — a different shape
+    // of report than the whole-repo precision/recall below, so it short-circuits
+    // before the shared `lang`/`dump` dispatch rather than distorting it.
+    if lang_arg == "rust-xcrate" {
+        return rust_xcrate(&root);
+    }
+
     // `<lang>-dump` prints every emitted edge as TSV for hand-labelled precision
     // sampling (C and Rust have no automated oracle — §8.5). The dump is the
     // sampling frame; a human resolves a stratified subset independently.
@@ -38,7 +50,7 @@ fn main() -> anyhow::Result<()> {
         "c-dump" => (Lang::C, true),
         "rust-dump" => (Lang::Rust, true),
         other => anyhow::bail!(
-            "s0_resolution: lang `{other}` has no automated oracle here (use c-dump/rust-dump for sampling)"
+            "s0_resolution: lang `{other}` has no automated oracle here (use c-dump/rust-dump for sampling, rust-xcrate for the cross-crate slice)"
         ),
     };
 
@@ -227,6 +239,300 @@ fn go_oracle(root: &Path, with_test: bool) -> anyhow::Result<BTreeSet<(String, S
         }
     }
     Ok(edges)
+}
+
+/// D63's cross-crate oracle: measure ONLY the slice of Rust Tier-2 edges whose
+/// two endpoints sit in different in-repo crates, against the declared
+/// dependency graph (`Cargo.toml` `path = ` entries). D58's Rust figure was
+/// measured intra-crate only; D63 added cross-crate resolution with no
+/// repeatable harness — this is that harness.
+///
+/// Ground truth for "may crate A depend on crate B" comes from `cargo metadata
+/// --no-deps`, not hand TOML parsing. `--no-deps` restricts the query to the
+/// workspace's own manifests (no registry contact, no external resolution —
+/// confirmed by running it with `--offline` against both corpora with zero
+/// stderr and no cache use), and it hands back each package's dependencies
+/// with workspace inheritance ALREADY RESOLVED: a member declaring `foo = {
+/// workspace = true }` shows up here with the same `path` field as if it had
+/// written the path directly, because cargo resolves the manifest before
+/// this JSON exists. Hand-parsing `[workspace.dependencies]` in the root
+/// manifest and threading it into every member would reimplement exactly
+/// that resolution — cargo already did it, correctly, so this asks cargo
+/// (permitted for a dev-only oracle; the shipped resolver still reads
+/// `Cargo.toml` as text, D-M1/D44 unaffected).
+fn rust_xcrate(root: &Path) -> anyhow::Result<()> {
+    let facts = collect_facts(root, Lang::Rust)?;
+    let out = resolve::resolve(Lang::Rust, &facts, root);
+    println!("# S0.1 rust-xcrate — {}", root.display());
+    println!(
+        "# our resolver (whole repo): {} edges, {} unresolved_external, {} unresolved_unknown",
+        out.edges.len(),
+        out.unresolved_external,
+        out.unresolved_unknown
+    );
+
+    let graph = cargo_metadata_graph(root)?;
+    println!(
+        "# oracle: cargo metadata --no-deps — {} crates discovered, {} declared path-dependency pairs",
+        graph.dir_to_name.len(),
+        graph.declared_pairs.len()
+    );
+
+    // Classify every emitted edge by its endpoints' OWNING crate directory
+    // (nearest ancestor with a Cargo.toml — the same rule
+    // `rust_resolve::nearest_manifest_dir` applies, reimplemented here because
+    // that function is private to the production resolver). Same-crate edges
+    // are out of scope for this slice; only different-crate pairs count.
+    let mut dir_cache: HashMap<String, String> = HashMap::new();
+    let mut cross: Vec<(String, String)> = Vec::new(); // (from_name, to_name)
+    let mut unmapped: BTreeSet<String> = BTreeSet::new();
+    for e in &out.edges {
+        let from_dir = owning_crate_dir(root, &e.from, &mut dir_cache);
+        let to_dir = owning_crate_dir(root, &e.to, &mut dir_cache);
+        if from_dir == to_dir {
+            continue;
+        }
+        let from_name = graph
+            .dir_to_name
+            .get(&from_dir)
+            .cloned()
+            .unwrap_or_else(|| {
+                unmapped.insert(from_dir.clone());
+                format!("<unmapped:{from_dir}>")
+            });
+        let to_name = graph.dir_to_name.get(&to_dir).cloned().unwrap_or_else(|| {
+            unmapped.insert(to_dir.clone());
+            format!("<unmapped:{to_dir}>")
+        });
+        cross.push((from_name, to_name));
+    }
+
+    let total = cross.len();
+    let mut correct = 0usize;
+    let mut false_positives: Vec<&(String, String)> = Vec::new();
+    let mut covered: BTreeSet<(String, String)> = BTreeSet::new();
+    for pair in &cross {
+        if graph.declared_pairs.contains(pair) {
+            correct += 1;
+            covered.insert(pair.clone());
+        } else {
+            false_positives.push(pair);
+        }
+    }
+    let precision = ratio(correct, total);
+
+    println!("# cross-crate edges emitted: {total} | correct (declared pair): {correct}");
+    println!("precision = {precision:.3}  (correct / cross-crate edges emitted)");
+    let gate = precision >= 0.90;
+    println!(
+        "GATE precision>=0.90 (§8.1; precision-only here — see coverage note below, it is NOT recall): {}",
+        if gate {
+            "PASS"
+        } else {
+            "FAIL — escalation #1 (coordinator decides ship/kill)"
+        }
+    );
+    if !unmapped.is_empty() {
+        println!(
+            "# WARNING: {} crate dir(s) had a Cargo.toml but no matching `cargo metadata` package (not a workspace member?) — inspect by hand: {unmapped:?}",
+            unmapped.len()
+        );
+    }
+    if !false_positives.is_empty() {
+        println!(
+            "false positives (cross-crate edge, no declared path-dependency): {} of {total}",
+            false_positives.len()
+        );
+        for (a, b) in false_positives.iter().take(10) {
+            println!("  {a} -> {b}");
+        }
+    }
+
+    // The declared graph is crate-level; our edges are file-level, so "how many
+    // real cross-crate edges exist" has no automated ground truth. This is
+    // coverage — does each declared pair have >=1 emitted edge — NOT recall,
+    // and is reported as such rather than folded into a number called recall.
+    let coverage_num = covered.len();
+    let coverage_den = graph.declared_pairs.len();
+    let coverage = ratio(coverage_num, coverage_den);
+    println!(
+        "declared-dependency coverage (PROXY, NOT recall) = {coverage:.3}  ({coverage_num}/{coverage_den} declared pairs have >=1 emitted edge)"
+    );
+    let uncovered: Vec<_> = graph.declared_pairs.difference(&covered).collect();
+    if !uncovered.is_empty() {
+        println!(
+            "uncovered declared pairs ({}) — each is either an unused dependency or a resolver miss; inspect by hand:",
+            uncovered.len()
+        );
+        for (a, b) in &uncovered {
+            println!("  {a} -> {b}");
+        }
+    }
+    Ok(())
+}
+
+/// The declared in-repo crate graph, from `cargo metadata --no-deps`:
+/// root-relative crate directory -> package name, and the set of (dependent,
+/// dependency) name pairs carrying a `path = ` key in ANY of
+/// `[dependencies]`/`[dev-dependencies]`/`[build-dependencies]`.
+struct CrateGraph {
+    dir_to_name: HashMap<String, String>,
+    declared_pairs: BTreeSet<(String, String)>,
+}
+
+fn cargo_metadata_graph(root: &Path) -> anyhow::Result<CrateGraph> {
+    // A single `cargo metadata --no-deps` at the repo root only sees ONE
+    // workspace's members — precisely the bug that zeroed the Go oracle
+    // (D65: `go list ./...` at root covered only the root module). ripgrep's
+    // `fuzz/` crate reproduces the identical shape: the root manifest's
+    // `[package] exclude` drops it from the main workspace, and `fuzz/Cargo.toml`
+    // declares its OWN one-member `[workspace]` — so a root-only query never
+    // sees it, even though it carries a real `globset = { path = ".." }`
+    // dependency and its `fuzz_targets/fuzz_glob.rs` really does `use
+    // globset::Glob`. One run per Cargo.toml-holding directory, unioned by
+    // manifest path, is what makes this oracle full-coverage over every
+    // in-repo crate regardless of which workspace (if any) it belongs to.
+    let mut by_manifest: HashMap<PathBuf, serde_json::Value> = HashMap::new();
+    let mut failed: Vec<String> = Vec::new();
+    for dir in cargo_manifest_dirs(root) {
+        // --no-deps: only the queried workspace's OWN manifests come back —
+        // no registry contact, no external dependency resolution. --offline
+        // makes that contract explicit rather than relying on --no-deps alone.
+        let out = Command::new("cargo")
+            .args([
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--offline",
+            ])
+            .current_dir(&dir)
+            .output()?;
+        if !out.status.success() {
+            failed.push(format!(
+                "{}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+            ));
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        for p in v["packages"].as_array().into_iter().flatten() {
+            let manifest_path = PathBuf::from(p["manifest_path"].as_str().unwrap_or_default());
+            by_manifest
+                .entry(manifest_path)
+                .or_insert_with(|| p.clone());
+        }
+    }
+    anyhow::ensure!(
+        !by_manifest.is_empty(),
+        "cargo metadata produced nothing; failures: {failed:?}"
+    );
+    if !failed.is_empty() {
+        // Never silent: an unlistable manifest is missing oracle coverage,
+        // and unreported it looks exactly like a resolver error.
+        println!(
+            "# WARNING: {} manifest(s) could not be queried, so the oracle may be INCOMPLETE: {:?}",
+            failed.len(),
+            failed
+        );
+    }
+    let packages: Vec<&serde_json::Value> = by_manifest.values().collect();
+
+    let mut dir_to_name = HashMap::new();
+    for p in &packages {
+        let name = p["name"].as_str().unwrap_or_default().to_string();
+        let manifest_path = PathBuf::from(p["manifest_path"].as_str().unwrap_or_default());
+        let dir = manifest_path.parent().unwrap_or_else(|| Path::new(""));
+        if let Some(r) = rel(root, dir) {
+            dir_to_name.insert(r, name);
+        }
+    }
+
+    let mut declared_pairs = BTreeSet::new();
+    for p in &packages {
+        let name = p["name"].as_str().unwrap_or_default().to_string();
+        for d in p["dependencies"].as_array().into_iter().flatten() {
+            // `path` is present precisely for local path dependencies —
+            // including workspace-inherited ones, resolved by cargo before
+            // this JSON exists (see `rust_xcrate`'s doc comment).
+            if d.get("path").and_then(|x| x.as_str()).is_none() {
+                continue;
+            }
+            let dep_name = d["name"].as_str().unwrap_or_default().to_string();
+            if dep_name != name {
+                declared_pairs.insert((name.clone(), dep_name));
+            }
+        }
+    }
+
+    Ok(CrateGraph {
+        dir_to_name,
+        declared_pairs,
+    })
+}
+
+/// Every directory under `root` holding a `Cargo.toml`, vendored/build trees
+/// excluded — the Rust analogue of `module_dirs` (Go), and the fix for the
+/// same class of bug: querying only the repo-root workspace silently drops
+/// any crate that opted out of it (`fuzz/`'s own `[workspace] members =
+/// ["."]`, ripgrep's real example — see `cargo_metadata_graph`).
+fn cargo_manifest_dirs(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        if dir
+            .file_name()
+            .is_some_and(|n| n == "vendor" || n == "target")
+        {
+            return;
+        }
+        if dir.join("Cargo.toml").is_file() {
+            out.push(dir.to_path_buf());
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir()
+                && !p
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            {
+                walk(&p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out
+}
+
+/// `rust_resolve::nearest_manifest_dir`'s rule, reimplemented on root-relative
+/// path STRINGS (the shape our own edges use) because that function is
+/// private to the production resolver: walk up from `file_rel`'s directory
+/// (inclusive of the root itself) for the nearest ancestor holding a
+/// `Cargo.toml` on disk. `""` denotes the root crate.
+fn owning_crate_dir(root: &Path, file_rel: &str, cache: &mut HashMap<String, String>) -> String {
+    if let Some(hit) = cache.get(file_rel) {
+        return hit.clone();
+    }
+    let mut dir = Path::new(file_rel)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let result = loop {
+        if root.join(dir).join("Cargo.toml").is_file() {
+            break dir.to_string_lossy().replace('\\', "/");
+        }
+        if dir.as_os_str().is_empty() {
+            break String::new();
+        }
+        dir = dir.parent().unwrap_or_else(|| Path::new(""));
+    };
+    cache.insert(file_rel.to_string(), result.clone());
+    result
 }
 
 fn report(
