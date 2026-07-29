@@ -763,6 +763,127 @@ fn cross_crate_edge_endpoints_are_root_relative_even_from_absolute_input_paths()
 // walked (no such submodule) must count as `unresolved_unknown` — the
 // resolver's OWN error term — never `unresolved_external`: the target
 // crate IS in-repo, so "outside the scanned root" would be a lie.
+// ============================================================================
+// Qualified-path facts (D68 recall gap): a dependency spelled ONLY through a
+// fully-qualified inline path, never a `use` — the exact `ripgrep ->
+// grep-index` gap the S0.1 oracle found (`crates/core/flags/hiargs.rs`'s
+// `grep_index::Index` return type, with no corresponding `use`). Constraint:
+// these facts contribute EDGES ONLY — a resolved one lands in the graph, an
+// unresolved one is silently dropped, and EITHER WAY `unresolved_external`/
+// `unresolved_unknown` must stay untouched (those are per-`use`-STATEMENT
+// error terms; every `std::` qualified path in a real codebase would
+// otherwise inflate `unresolved_external` into meaninglessness).
+// ============================================================================
+
+#[test]
+fn qualified_path_to_an_in_repo_crate_with_no_use_yields_a_cross_crate_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write_manifest(root, "crates/consumer", "consumer");
+    write_manifest(root, "crates/grep-index", "grep_index");
+    let facts = crate_facts(
+        root,
+        &[
+            (
+                "crates/consumer/src/lib.rs",
+                "fn f() -> grep_index::Index { todo!() }\n",
+            ),
+            ("crates/grep-index/src/lib.rs", "pub struct Index;\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[("crates/consumer/src/lib.rs", "crates/grep-index/src/lib.rs")]),
+        "an inline qualified path with no `use` must still produce the cross-crate edge"
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+// A bare `config::Thing` written as ordinary code (never a `use`) is NOT
+// symmetric with a `use config::Thing;` statement: edition-2018+ makes a
+// bare multi-segment `use` path always name an extern-prelude crate, but a
+// plain code path resolves the enclosing module's own items first — which
+// includes any sibling module this file's own `mod config;` declared. So
+// this must resolve locally, never treat "config" as an unknown crate name.
+#[test]
+fn qualified_path_to_a_local_sibling_module_yields_an_intra_crate_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let facts = crate_facts(
+        root,
+        &[
+            (
+                "src/lib.rs",
+                "mod config;\nfn f() -> config::Thing { todo!() }\n",
+            ),
+            ("src/config.rs", "pub struct Thing;\n"),
+        ],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert_eq!(
+        edge_set(&out),
+        s(&[("src/lib.rs", "src/config.rs")]),
+        "an inline path to a sibling module (no `use`, no `self::`) must resolve locally"
+    );
+    assert_eq!(out.unresolved_external, 0);
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
+#[test]
+fn an_unresolvable_qualified_path_touches_neither_counter_and_emits_no_edge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let facts = crate_facts(
+        root,
+        &[("src/lib.rs", "fn f() -> unknown_crate::Thing { todo!() }\n")],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert!(
+        out.edges.is_empty(),
+        "an unresolvable qualified path must never guess an edge: {:?}",
+        out.edges
+    );
+    assert_eq!(
+        out.unresolved_external, 0,
+        "a qualified-path miss must never bump unresolved_external"
+    );
+    assert_eq!(
+        out.unresolved_unknown, 0,
+        "a qualified-path miss must never bump unresolved_unknown either"
+    );
+}
+
+#[test]
+fn a_std_qualified_path_emits_no_edge_and_does_not_bump_unresolved_external() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let facts = crate_facts(
+        root,
+        &[(
+            "src/lib.rs",
+            "fn f() -> std::io::Result<()> { std::mem::drop(1); Ok(()) }\n",
+        )],
+    );
+
+    let out = resolve(&facts, root);
+
+    assert!(out.edges.is_empty());
+    assert_eq!(
+        out.unresolved_external, 0,
+        "every std:: qualified path in a file would otherwise inflate this counter \
+         into meaninglessness — a qualified-path miss must never touch it"
+    );
+    assert_eq!(out.unresolved_unknown, 0);
+}
+
 #[test]
 fn an_in_repo_crate_with_an_unwalkable_deeper_path_counts_as_unresolved_unknown() {
     let dir = tempfile::tempdir().expect("tempdir");

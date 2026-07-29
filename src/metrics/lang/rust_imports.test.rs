@@ -248,6 +248,96 @@ fn a_file_with_no_type_declarations_reports_a_structural_zero() {
 // still exist in the pinned `tree-sitter-rust` grammar it links against.
 // ============================================================================
 
+// ============================================================================
+// Qualified-path facts (D68 recall gap): a dependency spelled only through a
+// fully-qualified inline path (never a `use`) — WP3 previously walked only
+// `use`/`mod`/`extern crate` statements, so `grep_index::Index` written
+// straight into a type position (ripgrep's `crates/core/flags/hiargs.rs`,
+// the exact case the S0.1 oracle found uncovered) was invisible. These
+// facts are a SEPARATE `ImportDetail` variant, not a new field on `Rust` —
+// keeping the pre-existing `rust_imports()` helper (and every test above
+// that calls it) untouched, and letting `rust_resolve.rs` treat the two
+// kinds asymmetrically (§ rust_resolve.rs, constraint: edges only, never
+// the unresolved counters).
+// ============================================================================
+
+/// Pull qualified-path candidate strings out of every
+/// `ImportDetail::RustQualifiedPath` fact — its own helper so the
+/// pre-existing `rust_imports()` above never has to learn about the new
+/// variant.
+fn rust_qualified_paths(src: &str) -> Vec<String> {
+    let facts = extract(std::path::Path::new("fixture.rs"), src);
+    facts
+        .imports
+        .into_iter()
+        .filter_map(|f| match f.detail {
+            ImportDetail::RustQualifiedPath { path } => Some(path),
+            _ => None,
+        })
+        .collect()
+}
+
+// Provenance: benches/corpus/ripgrep/crates/core/flags/hiargs.rs:936 —
+// `grep_index::Index` appears only as this inline return-type path, never
+// through a `use`, in a real repo the S0.1 oracle measured as uncovered.
+#[test]
+fn qualified_type_path_with_a_snake_case_leading_segment_is_a_dependency_candidate() {
+    let paths = rust_qualified_paths("fn f() -> grep_index::Index { todo!() }\n");
+    assert_eq!(paths, vec!["grep_index::Index".to_string()]);
+}
+
+#[test]
+fn camel_case_leading_paths_yield_no_qualified_path_fact() {
+    // `Ordering::Less` (match pattern), `Vec::new` (call), `Self::helper`
+    // (call), `T::method` (call on a generic param) are type/variant/generic
+    // paths, never dependencies — filtered by the snake_case-leading rule
+    // with no type information needed. `std::cmp::Ordering` (the parameter's
+    // type) is the one snake_case-leading path here, so it alone survives.
+    let src = r#"
+        fn f<T: Default>(x: std::cmp::Ordering) -> T {
+            let _ = match x { Ordering::Less => 1, _ => 0 };
+            let _v: Vec<i32> = Vec::new();
+            let _s = Self::helper();
+            T::method()
+        }
+    "#;
+    let paths = rust_qualified_paths(src);
+    assert_eq!(
+        paths,
+        vec!["std::cmp::Ordering".to_string()],
+        "only the snake_case-leading std:: path should survive; \
+         Ordering::Less/Vec::new/Self::helper/T::method must not: {paths:?}"
+    );
+}
+
+#[test]
+fn self_super_crate_prefixed_inline_paths_add_no_qualified_path_facts() {
+    // These prefixes are already handled by the existing `use`-path logic
+    // (§ rust_resolve.rs) — re-extracting them as qualified-path facts adds
+    // nothing, so the extractor must skip them even outside any `use`.
+    let src = "fn f() { let _ = crate::foo::Bar::default(); let _ = self::bar::Baz; }\n";
+    let paths = rust_qualified_paths(src);
+    assert!(
+        paths.is_empty(),
+        "crate::/self::-leading inline paths must yield no qualified-path fact: {paths:?}"
+    );
+}
+
+#[test]
+fn a_qualified_path_repeated_many_times_in_one_file_yields_one_fact() {
+    let src = r#"
+        fn a() -> grep_index::Index { todo!() }
+        fn b() -> grep_index::Index { todo!() }
+        fn c() -> grep_index::Index { todo!() }
+    "#;
+    let paths = rust_qualified_paths(src);
+    assert_eq!(
+        paths,
+        vec!["grep_index::Index".to_string()],
+        "the same qualified path repeated in one file must dedup to one fact: {paths:?}"
+    );
+}
+
 #[test]
 fn referenced_constructs_exist_in_the_linked_grammar() {
     let dead = crate::metrics::facts::dead_references(

@@ -238,6 +238,46 @@ impl ModTree {
         Some(cur)
     }
 
+    /// Resolve a qualified-path FACT that is NOT a `use` statement (the D68
+    /// recall-gap construct, § `rust_imports.rs`'s `qualified_path_candidate`
+    /// doc). Deliberately NOT the same algorithm as `resolve_import`'s
+    /// multi-segment `!is_prefixed` arm: ordinary code paths and `use` paths
+    /// are NOT symmetric in Rust. Edition-2018+ makes a bare multi-segment
+    /// `use x::y;` always name an extern-prelude crate (measured and locked
+    /// for THAT shape) — but a bare `x::y` written as ordinary code resolves
+    /// against the enclosing module's own item scope FIRST, which includes
+    /// any sibling module this file's own `mod x;` declared. So the local
+    /// children map is tried first here, exactly like the bare
+    /// single-segment case in `resolve_import` already does, before falling
+    /// back to an in-repo crate of the same name — the same
+    /// local-shadows-crate precedence, applied to a path with more than one
+    /// segment.
+    ///
+    /// The caller only ever asks for `Resolution::Edge`; whether a miss
+    /// reports `External` or `Unknown` here is immaterial; two-crate-ident
+    /// misses currently return `Unknown` for a "we tried and it wasn't
+    /// there" object without needing a third variant.
+    pub(crate) fn resolve_qualified_path(&self, from: FileId, path: &str) -> Resolution {
+        let segments: Vec<&str> = path.split("::").collect();
+        let Some(&first) = segments.first() else {
+            return Resolution::Unknown;
+        };
+        let mut visiting = HashSet::new();
+        if let Some(&child) = self.nodes[from].children.get(first) {
+            return match self.walk_from(child, &segments[1..], false, 0, &mut visiting) {
+                Some(target) => Resolution::Edge(target),
+                None => Resolution::Unknown,
+            };
+        }
+        match self.crate_idents.get(first) {
+            Some(&root) => match self.walk_from(root, &segments[1..], false, 0, &mut visiting) {
+                Some(target) => Resolution::Edge(target),
+                None => Resolution::Unknown,
+            },
+            None => Resolution::Unknown,
+        }
+    }
+
     /// A literal `mod`-declared child wins outright. Failing that, fall
     /// back to `cur`'s re-export table (depth-capped, cycle-guarded, and
     /// refusing an ambiguous multiple match — "never guess among
