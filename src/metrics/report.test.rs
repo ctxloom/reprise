@@ -350,15 +350,18 @@ fn a_sampled_resolver_says_so_in_its_error_bar() {
     // that the two numbers were not established the same way.
     let td = multi_lang_repo();
     let report = analyze_fixture(td.path());
+    // Assert the PROPERTY — that a hand-sampled basis is disclosed — not one
+    // particular spelling of it.
+    const SAMPLED: &[&str] = &["sampled", "hand-labelled"];
     let rust = section(&report, "rust").expect("rust partition");
     assert!(
-        rust.resolver_accuracy.contains("sampled"),
-        "rust: {:?}",
+        SAMPLED.iter().any(|w| rust.resolver_accuracy.contains(w)),
+        "rust does not disclose its hand-sampled basis: {:?}",
         rust.resolver_accuracy
     );
     let go = section(&report, "go").expect("go partition");
     assert!(
-        !go.resolver_accuracy.contains("sampled"),
+        !SAMPLED.iter().any(|w| go.resolver_accuracy.contains(w)),
         "go had a full-coverage oracle: {:?}",
         go.resolver_accuracy
     );

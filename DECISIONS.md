@@ -1984,3 +1984,61 @@ has measured precision (1.000, two corpora); intra-crate recall remains hand-lab
 ~0.83-0.91. Merging them would require the hand-labelling protocol D58 used, extended to
 cross-crate sites. The report's Rust accuracy bar already says cross-crate is oracle-checked
 rather than folded into the recall figure, and that stays true.
+
+## D69 — qualified-path extraction closes the last cross-crate gap; and a silent CLI root bug found while measuring it (2026-07-28)
+
+Two findings. The intended change worked; the incidental one matters more.
+
+**Qualified-path extraction (task #12).** WP3 captured `use`/`mod`/`extern crate` statements
+only, so a dependency spelled solely as a fully-qualified inline path was invisible —
+measured twice: 85 of 86 references through ripgrep's `grep` facade are qualified paths rather
+than imports, and D68's single uncovered declared pair (`ripgrep -> grep-index`) had exactly
+this cause. Extraction now also walks standalone scoped identifiers, filtered to a
+snake_case-leading first segment. That filter needs no type information: Rust convention makes
+crates and modules snake_case and types/variants CamelCase, and mod-tree lookup is
+case-sensitive, so `Ordering::Less`, `Vec::new`, `Self::foo` and `T::method` drop out.
+
+**Qualified-path facts contribute EDGES ONLY, never the unresolved counters.** Those counters
+are per-import-STATEMENT error terms whose meaning the report depends on; every
+`std::mem::swap` in a codebase would otherwise become an "external import" and destroy
+`unresolved_external`. Verified: both counters are byte-identical before and after on both
+corpora.
+
+| | ripgrep before | ripgrep after | serde before | serde after |
+|---|---:|---:|---:|---:|
+| cross-crate precision | 1.000 (36/36) | **1.000 (42/42)** | 1.000 (150/150) | **1.000 (151/151)** |
+| declared-pair coverage | 0.947 | **1.000 (19/19)** | 0.444 | 0.556 |
+| edges (whole repo) | 228 | 235 | 293 | 294 |
+| unresolved_external | 456 | **456** | 355 | **355** |
+| unresolved_unknown | 139 | **139** | 265 | **265** |
+
+**Cross-crate recall is now a real number, not the coverage proxy (task #13).** The proxy could
+only ask "does each declared pair have an edge", because the declared graph is crate-level. The
+denominator is now enumerated from source independently of the resolver: every
+`use <ident>::` statement whose leading ident names a DIFFERENT in-repo crate. That is genuine
+ground truth and not a second resolver — it never decides WHICH file the import reaches, only
+that the dependency exists. Line comments are stripped; `macro_rules!` bodies stay in the
+denominator and are invisible by design (D44), so the figure is a FLOOR.
+
+**ripgrep 1.000 (18/18); serde 0.938 (150/160)**, and every serde miss is attributable rather
+than averaged away: 8 are `test_suite/tests/*.rs`, which `rust_resolve`'s own module doc
+already documents as not being crate roots (it even predicts serde's case), 1 is `serde/build.rs`
+(a build script is its own compilation unit), and 1 is the `serde -> serde_core` `pub use`
+sitting inside the `crate_root!` macro body. No unexplained resolver error. The report's Rust
+bar now states both regimes: intra-crate hand-labelled, cross-crate oracle-measured.
+
+**The incidental finding: `reprise metrics` was silently wrong for a multi-segment relative
+root.** `rust_resolve::has_manifest` checks `root.join(dir)`, which is correct when `dir` is
+absolute (join replaces) or root-relative — and wrong when the root is a nested relative path,
+because the file paths already carry that prefix and it is applied twice
+(`benches/corpus/serde/benches/corpus/serde/...`). No manifest is found, every crate root
+collapses into one, and the numbers come out badly wrong **with no error whatsoever**:
+`benches/corpus/serde` reported **31 edges where the absolute path reported 293**. An absolute
+root and a bare `.` both work by accident, which is why every measurement recorded in this log
+is unaffected — they all used one or the other, checked. The CLI now canonicalizes the root, so
+two spellings of one directory cannot disagree, guarded by an end-to-end test that runs both
+spellings and compares every partition's counters.
+
+This is the class of bug this whole effort keeps surfacing: not a crash, not a wrong-looking
+number, but a **plausible** number that is wrong, produced by an assumption nobody stated. It
+was found only because a measurement was run twice by different paths.

@@ -46,9 +46,9 @@ fn resolver_accuracy(lang: Lang) -> &'static str {
             "precision 1.00 (sampled, n=100), recall 1.00 (sampled, n=78); measured on redis, curl"
         }
         Lang::Rust => {
-            "precision ~1.00 (sampled, n=25), recall ~0.83-0.91 intra-crate (glob re-exports \
-             unresolved); measured on serde, ripgrep — cross-crate resolution is oracle-checked \
-             only, not in this recall figure"
+            "intra-crate precision ~1.00 recall ~0.83-0.91 (hand-labelled, n=25; glob re-exports \
+             unresolved); cross-crate precision 1.00 recall 0.94-1.00 (oracle: cargo metadata + \
+             use-site enumeration) — measured on serde, ripgrep"
         }
         Lang::TypeScript | Lang::Tsx | Lang::Kotlin => "no resolver",
     }

@@ -228,3 +228,56 @@ fn without_the_history_flag_the_report_carries_no_series() {
     let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert!(v["history"].is_null(), "{v}");
 }
+
+#[test]
+fn a_multi_segment_relative_root_resolves_identically_to_an_absolute_one() {
+    // The scan root reaches the Rust resolver, which discovers crate roots by
+    // walking each file's ancestors for a `Cargo.toml`. Given a multi-segment
+    // RELATIVE root that discovery degraded badly and silently: measured on a
+    // real corpus, `benches/corpus/serde` reported 31 edges where the absolute
+    // path reported 293. Nothing errored — the coupling numbers were simply
+    // wrong, which is the worst way for this to fail. The two spellings of one
+    // directory must produce one answer.
+    let td = fixture();
+    let root = td.path();
+    let parent = root.parent().expect("tempdir has a parent");
+    let leaf = root.file_name().expect("tempdir has a name");
+
+    let abs = Command::new(env!("CARGO_BIN_EXE_reprise"))
+        .arg("metrics")
+        .arg(root)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    // The same directory, named as a nested relative path from its parent.
+    let rel = Command::new(env!("CARGO_BIN_EXE_reprise"))
+        .arg("metrics")
+        .arg(Path::new(".").join(leaf))
+        .args(["--format", "json"])
+        .current_dir(parent)
+        .output()
+        .unwrap();
+    assert!(abs.status.success() && rel.status.success());
+
+    let parse = |bytes: &[u8]| -> Vec<(String, u32, u32, u32)> {
+        let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        v["graph"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["lang"].as_str().unwrap().to_string(),
+                    s["edge_count"].as_u64().unwrap() as u32,
+                    s["unresolved_external"].as_u64().unwrap() as u32,
+                    s["unresolved_unknown"].as_u64().unwrap() as u32,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        parse(&abs.stdout),
+        parse(&rel.stdout),
+        "absolute and relative spellings of one root must resolve identically"
+    );
+}

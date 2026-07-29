@@ -263,6 +263,19 @@ fn run() -> anyhow::Result<i32> {
             history,
             layers,
         } => {
+            // Canonicalize the root before anything reads it. The Rust
+            // resolver locates crate roots by walking each file's ancestors for
+            // a `Cargo.toml`, and it checks `root.join(dir)` — which is correct
+            // when `dir` is absolute (join replaces) or root-relative, and
+            // WRONG when the root is a multi-segment relative path, because the
+            // file paths already carry that prefix and it gets applied twice
+            // (`sub/repo/sub/repo/...`). No manifest is then found, every crate
+            // root collapses into one, and the coupling numbers come out badly
+            // wrong with no error at all: measured on a real corpus,
+            // `benches/corpus/serde` reported 31 edges where the absolute path
+            // reported 293. An absolute root makes the double-join a no-op, so
+            // the two spellings of one directory cannot disagree.
+            let path = std::fs::canonicalize(&path).unwrap_or(path);
             let config = reprise::Config::load(&path)?;
             // Boxed so the SAME source instance survives past this match and
             // can be reused below for `--layers`'s clone scan — reading `--at`
