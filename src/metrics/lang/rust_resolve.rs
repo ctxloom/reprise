@@ -174,27 +174,32 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
 
     for (i, f) in facts.iter().enumerate() {
         for imp in &f.imports {
-            let ImportDetail::Rust { path, is_glob, .. } = &imp.detail else {
-                continue;
-            };
-            match tree.resolve_import(i, path, *is_glob) {
-                modtree::Resolution::Edge(target) => {
-                    // Root-relative endpoints (§4.2): production `file` paths are
-                    // absolute, and an absolute node here would never match the
-                    // same file named root-relative by the co-change/clone layers
-                    // in WP7. Both sides strip root.
-                    let from = node_file(&f.file, root);
-                    let to = node_file(tree.path_of(target), root);
-                    // A crate whose own name resolves back to its own root (e.g.
-                    // `use own_crate;` declared inside that very crate's lib.rs)
-                    // is a genuine resolution, not a miss — but D54: a self-edge
-                    // is not coupling, so it must never land in the graph.
-                    if from != to {
-                        edges.insert((from, to));
+            match &imp.detail {
+                ImportDetail::Rust { path, is_glob, .. } => {
+                    match tree.resolve_import(i, path, *is_glob) {
+                        modtree::Resolution::Edge(target) => {
+                            insert_edge(&mut edges, &f.file, tree.path_of(target), root);
+                        }
+                        modtree::Resolution::External => unresolved_external += 1,
+                        modtree::Resolution::Unknown => unresolved_unknown += 1,
                     }
                 }
-                modtree::Resolution::External => unresolved_external += 1,
-                modtree::Resolution::Unknown => unresolved_unknown += 1,
+                ImportDetail::RustQualifiedPath { path } => {
+                    // Asymmetric on purpose (the D68 recall-gap plan):
+                    // `unresolved_external`/`unresolved_unknown` are
+                    // per-`use`-STATEMENT error terms whose meaning the
+                    // report depends on. A qualified-path fact contributes
+                    // an edge on success and is silently DROPPED on
+                    // failure — never touching either counter. Every
+                    // `std::mem::swap` in the codebase would otherwise
+                    // become an "external import", ballooning
+                    // `unresolved_external` into meaninglessness.
+                    if let modtree::Resolution::Edge(target) = tree.resolve_qualified_path(i, path)
+                    {
+                        insert_edge(&mut edges, &f.file, tree.path_of(target), root);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -206,6 +211,32 @@ pub fn resolve(facts: &[FileFacts], root: &Path) -> ResolveOutput {
             .collect(),
         unresolved_external,
         unresolved_unknown,
+    }
+}
+
+/// Record one resolved edge, root-relative on both ends and never a
+/// self-edge. Shared by both `ImportDetail::Rust` and
+/// `ImportDetail::RustQualifiedPath` handling above — the endpoint and
+/// self-edge rules are identical for both, only what counts as "resolved"
+/// differs.
+fn insert_edge(
+    edges: &mut BTreeSet<(String, String)>,
+    from_file: &Path,
+    to_file: &Path,
+    root: &Path,
+) {
+    // Root-relative endpoints (§4.2): production `file` paths are absolute,
+    // and an absolute node here would never match the same file named
+    // root-relative by the co-change/clone layers in WP7. Both sides strip
+    // root.
+    let from = node_file(from_file, root);
+    let to = node_file(to_file, root);
+    // A crate whose own name resolves back to its own root (e.g. `use
+    // own_crate;` declared inside that very crate's lib.rs) is a genuine
+    // resolution, not a miss — but D54: a self-edge is not coupling, so it
+    // must never land in the graph.
+    if from != to {
+        edges.insert((from, to));
     }
 }
 

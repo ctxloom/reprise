@@ -5,6 +5,7 @@
 //! second CST pass kept in its own module for size.
 
 use crate::metrics::facts::{FileFacts, ImportDetail, ImportFact};
+use std::collections::HashSet;
 use tree_sitter::Node;
 
 /// Every CST node kind `rust.rs`'s two passes (cohesion + this module) match
@@ -37,6 +38,10 @@ pub(crate) const REFERENCED_KINDS: &[&str] = &[
     "extern_crate_declaration",
     "mod_item",
     "visibility_modifier",
+    // Qualified-path facts (D68 recall gap, §"What to build"): a standalone
+    // reference outside any `use`, e.g. `grep_index::Index` in a return
+    // type or `grep_index::IndexDiscovery::new()` in a call.
+    "scoped_identifier",
 ];
 
 /// Every field name either pass reads via `child_by_field_name`. Same gate.
@@ -60,7 +65,13 @@ pub(crate) const REFERENCED_FIELDS: &[&str] = &[
 /// runs over the same parsed tree.
 pub(crate) fn fill(root: Node, src: &str, facts: FileFacts) -> FileFacts {
     let mut imports = Vec::new();
-    collect_imports(root, src, &mut imports);
+    // Per-file dedup for qualified-path facts only (§3 of the recall-gap
+    // plan): the same inline path routinely appears dozens of times in one
+    // file (every call site of a hot helper), and edges already dedup
+    // through a `BTreeSet` downstream — this just keeps the fact list from
+    // ballooning with redundant entries that would all resolve identically.
+    let mut seen_qualified_paths = HashSet::new();
+    collect_imports(root, src, &mut imports, &mut seen_qualified_paths);
     let (abstract_types, concrete_types) = count_types(root);
     FileFacts {
         imports,
@@ -91,14 +102,33 @@ fn count_types(node: Node) -> (u32, u32) {
 }
 
 /// Walk the whole tree collecting `use_declaration`/`extern_crate_declaration`
-/// import sites and file-mod (`mod x;`, no body) declarations (spec §7.3).
-fn collect_imports(node: Node, src: &str, out: &mut Vec<ImportFact>) {
+/// import sites, file-mod (`mod x;`, no body) declarations (spec §7.3), and
+/// standalone qualified-path facts (the D68 recall gap — a dependency spelled
+/// only through an inline `a::b::C` path, never a `use`).
+///
+/// `use_declaration`/`extern_crate_declaration`/a matched qualified path each
+/// `return` instead of falling through to the shared recursion at the
+/// bottom: everything under them of interest is already fully consumed
+/// (`collect_use_arg`'s own recursion for the former two; the whole matched
+/// node's own text for the latter — see `qualified_path_candidate`'s doc),
+/// and re-walking their subtree would re-visit the SAME inner
+/// `scoped_identifier` nodes a nested `use` path is built from, manufacturing
+/// duplicate facts. `mod_item` still falls through: an inline `mod x { .. }`
+/// body can hold nested `use`/`mod`/`extern crate` items and qualified paths
+/// of its own.
+fn collect_imports(
+    node: Node,
+    src: &str,
+    out: &mut Vec<ImportFact>,
+    seen_paths: &mut HashSet<String>,
+) {
     match node.kind() {
         "use_declaration" => {
             let is_pub = has_visibility_modifier(node);
             if let Some(arg) = node.child_by_field_name("argument") {
                 collect_use_arg(arg, src, None, is_pub, node, out);
             }
+            return;
         }
         "extern_crate_declaration" => {
             if let Some(name) = node.child_by_field_name("name") {
@@ -109,6 +139,7 @@ fn collect_imports(node: Node, src: &str, out: &mut Vec<ImportFact>) {
                     has_visibility_modifier(node),
                 ));
             }
+            return;
         }
         "mod_item" => {
             // Only the file-mod DECLARATION form (`mod x;`, no `body`) is an
@@ -126,12 +157,44 @@ fn collect_imports(node: Node, src: &str, out: &mut Vec<ImportFact>) {
                 ));
             }
         }
+        "scoped_identifier" | "scoped_type_identifier" => {
+            if let Some(path) = qualified_path_candidate(node, src)
+                && seen_paths.insert(path.clone())
+            {
+                out.push(rust_qualified_path(node, path));
+            }
+            return;
+        }
         _ => {}
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_imports(child, src, out);
+        collect_imports(child, src, out, seen_paths);
     }
+}
+
+/// A standalone (non-`use`) `scoped_identifier`/`scoped_type_identifier` is a
+/// dependency CANDIDATE only when its first segment is snake_case-leading
+/// (crates and modules are snake_case by Rust convention; types, variants,
+/// and generic parameters are CamelCase) and is not itself `self`/`super`/
+/// `crate` — those prefixes are already handled by the existing `use`-path
+/// logic (§ rust_resolve.rs) and re-extracting them here adds nothing.
+///
+/// This filters out `Ordering::Less`, `Vec::new`, `Self::foo`, `T::method`
+/// (type/variant/generic paths, never dependencies) with no type information:
+/// the mod-tree lookup is case-sensitive, so a CamelCase (or otherwise
+/// non-lowercase-led) first segment can never match a real module or
+/// in-repo crate identifier — it just fails to resolve later, harmlessly,
+/// were it not filtered here first.
+fn qualified_path_candidate(node: Node, src: &str) -> Option<String> {
+    let path = text(node, src).to_string();
+    let first = path.split("::").next()?;
+    let is_prefixed = matches!(first, "self" | "super" | "crate");
+    let leads_snake_case = first
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_');
+    (!is_prefixed && leads_snake_case).then_some(path)
 }
 
 fn has_visibility_modifier(node: Node) -> bool {
@@ -151,6 +214,16 @@ fn rust_import(node: Node, path: String, is_glob: bool, is_reexport: bool) -> Im
             is_glob,
             is_reexport,
         },
+    }
+}
+
+fn rust_qualified_path(node: Node, path: String) -> ImportFact {
+    ImportFact {
+        span: (
+            node.start_position().row as u32 + 1,
+            node.end_position().row as u32 + 1,
+        ),
+        detail: ImportDetail::RustQualifiedPath { path },
     }
 }
 

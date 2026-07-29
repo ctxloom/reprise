@@ -58,6 +58,26 @@ pub enum ImportDetail {
         is_glob: bool,
         is_reexport: bool,
     },
+    /// A dependency named ONLY through a fully-qualified inline path — a
+    /// standalone `scoped_identifier`/`scoped_type_identifier` outside any
+    /// `use`/`mod`/`extern crate` statement, e.g. `grep_index::Index` used
+    /// as a return type with no corresponding `use` (the D68 recall gap:
+    /// ripgrep's `crates/grep` facade re-exports 86 references, 85 of them
+    /// spelled this way, invisible to the plain `use`-walk above).
+    ///
+    /// Kept as a SEPARATE variant rather than a new field on `Rust` on
+    /// purpose: it lets `rust_resolve.rs` treat the two asymmetrically
+    /// without disturbing `Rust`'s existing exhaustive destructuring
+    /// everywhere it's already matched. A qualified-path fact contributes
+    /// an edge on success and is silently dropped on failure — it must
+    /// NEVER touch `unresolved_external`/`unresolved_unknown` (those are
+    /// per-`use`-STATEMENT error terms; every `std::mem::swap` in a real
+    /// codebase would otherwise inflate `unresolved_external` into
+    /// meaninglessness). See `rust_resolve.rs`'s resolve loop for where
+    /// that asymmetry is enforced.
+    RustQualifiedPath {
+        path: String,
+    },
     /// Package path as written, e.g. `github.com/x/y/z`. Go imports name a
     /// PACKAGE (a directory), which is why Go's graph node is the package dir.
     Go {
