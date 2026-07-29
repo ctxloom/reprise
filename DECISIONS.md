@@ -1836,3 +1836,43 @@ gated (D59); the S0.1 harness under-covered the oracle it gated. A measurement i
 code, it is not exercised by the test suite, and nothing else checks it — so a number it
 produces must be reconciled against the repo before it is believed, especially when it says
 KILL.
+
+## D66 — audited Python and C for the single-root bug class: both immune, but Python guessed on ambiguity (2026-07-28)
+
+Two of the four wave-1 resolvers silently misreported in-repo dependencies as `external`:
+Rust for workspace crates (D63) and Go for sibling modules (D64). Both languages declare a
+module identity in a manifest, and both resolvers read exactly one of those manifests.
+Python and C read no manifest at all, so the bug class plausibly could not reach them — but
+"plausibly" is an argument, and this work has repeatedly shown arguments wrong. Audited by
+construction.
+
+**Neither under-matches.** A Python src-layout monorepo whose import root sits four levels
+below the scan root (`projects/bar/src/bar/main.py` importing `foo.thing` from
+`projects/foo/src/foo/thing.py`) resolves: 1 edge, 0 external, 0 unknown. A C project with a
+separate include root (`src/main.c` doing `#include <lib/foo.h>` against `include/lib/foo.h`)
+resolves likewise. Both derive their picture from the scanned file index rather than a
+declared root, which is exactly why they are immune.
+
+**But that same index-matching invites the MIRROR defect — over-matching — and Python had
+it.** Given a repo with a real top-level `foo/` and a fixture copy at `tests/fixtures/foo/`,
+an `import foo.thing` resolved to the FIXTURE. Roots are searched longest-first and the first
+that resolved won, so the deeper root claimed the name. That is a false edge redirecting a
+real dependency into fixture code, and it was reported with full confidence
+(`unresolved_unknown` stayed 0). Fixture and vendored package copies are ordinary in Python
+repos; flask and click simply have none, which is why D58's precision of 1.00 never saw it.
+
+**C, facing the identical shape, already fails closed:** two `util.h` for one
+`#include "util.h"` yields 0 edges and 1 `unresolved_unknown`. C was right and needed no
+change, so it set the rule: which package an ambiguous import reaches depends on `sys.path`
+ordering, which a buildless resolver cannot know, and "what cannot be resolved without a
+build is counted, never guessed" (§ resolve doctrine, D44). Python now returns `Unknown`
+when two roots resolve one import to DIFFERENT files; two roots reaching the SAME file is one
+answer found twice, not ambiguity, and still resolves.
+
+Verified no regression against the automated importlib oracle: flask 183/183/183 and click
+129/129/129, both precision 1.00 / recall 1.00 — identical to D58.
+
+**Scoreboard for the audit:** Rust under-matched (fixed, D63), Go under-matched (fixed, D64),
+Python over-matched (fixed here), C was correct. All four wave-1 resolvers have now been
+checked against the same question — what happens when a repo has more than one root — and
+the answer is recorded rather than assumed.
