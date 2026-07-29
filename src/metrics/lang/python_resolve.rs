@@ -267,16 +267,16 @@ fn resolve_absolute(index: &Index, components: &[String]) -> Resolution {
     // edge redirecting a real dependency into fixture code. C already refuses
     // the same shape (two `util.h` for one `#include "util.h"`).
     //
-    // Roots resolving to the SAME file are not ambiguous — that is one answer
-    // reached twice.
+    // A second resolving root is ALWAYS a genuine disagreement, never the same
+    // answer twice: `resolve_path` returns `root ++ components` plus a suffix,
+    // so two distinct roots cannot produce one file for one import.
     let mut resolved: Option<String> = None;
     for root in &index.roots {
         if let Some(path) = resolve_path(root, components, index) {
-            match &resolved {
-                None => resolved = Some(path),
-                Some(seen) if *seen == path => {}
-                Some(_) => return Resolution::Unknown,
+            if resolved.is_some() {
+                return Resolution::Unknown;
             }
+            resolved = Some(path);
         }
     }
     if let Some(path) = resolved {
