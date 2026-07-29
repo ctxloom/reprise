@@ -1876,3 +1876,58 @@ Verified no regression against the automated importlib oracle: flask 183/183/183
 Python over-matched (fixed here), C was correct. All four wave-1 resolvers have now been
 checked against the same question — what happens when a repo has more than one root — and
 the answer is recorded rather than assumed.
+
+## D67 — WP7's second repo: the hypothesis survives, on a different language and a coarser granularity (2026-07-28)
+
+Coordinator's verdict on the second pre-registered WP7 run (escalation #3). D61 and D63 both
+required a second repo before any ranking counted as confirmation; etcd is it, and it differs
+from ripgrep on three axes — Go rather than Rust, **package-directory nodes rather than
+files**, and a far larger, older codebase. Pre-registration at
+`sessions/gaunt-moot-floss/wp7-etcd-prereg.md`, written before the run. **The build still
+gates on none of this.**
+
+**No pre-registered failure condition fired.** The static layer is not degenerate (796
+static-only pairs over 2060 real edges, on the repo where D65 measured precision 0.992 /
+recall 0.951 against a real oracle); `commits_covered` is exactly 500, not a short window;
+the top of the list is neither test boilerplate nor semantically unrelated pairs. The
+positive condition is met.
+
+**The named prediction landed.** The pre-registration bet, by name, on
+`etcdctl/ctlv3/command <-> etcdutl/etcdutl` as a printer-family duplication. It came out #1
+at clone weight 528, 2.8x the runner-up. Verified by hand: both packages carry a COMPLETE
+parallel printer family — `printer.go`, `printer_fields.go`, `printer_json.go`,
+`printer_simple.go`, `printer_table.go`, `printer_protobuf.go`, identical filenames, one
+copied from the other (copyright 2016 vs 2021) and since drifted substantially. Neither
+package imports the other, so "statically independent" is literally true. This is the exact
+shape reprise exists to catch, found by the layer comparison rather than by the clone tiers'
+own ranking.
+
+**The strongest evidence was not pre-registered, and it inverts D61's confound.** On ripgrep
+the first run was polluted because cross-crate pairs were statically independent VACUOUSLY —
+the resolver could not connect them at all. The Go analogue would be cross-module pairs.
+Measured independently (I recomputed it rather than accepting the executor's figure):
+
+| list | cross-module | base rate over all 15,051 possible pairs |
+|---|---|---|
+| extraction candidates | 68/140 = **48.6%** | 83.3% |
+| dependency-removal candidates | 450/702 = **64.1%** | 83.3% |
+
+Both lists are BELOW the base rate. Had the ranking been tracking a resolver blind spot it
+would be ENRICHED in cross-boundary pairs (>= 83%); instead same-module pairs are
+over-represented ~2.9x against chance. The confound that polluted the first repo is not
+merely absent here — it is inverted, which is what distinguishes "this ranking tracks
+structure" from "this ranking tracks what the resolver cannot see." D64's cross-module
+resolution is what made that check possible at all.
+
+**Also verified:** generated code stays out (15 `*.pb.go` excluded by glob, 3 `*.pb.gw.go` by
+content marker, reconciling 1096 total `.go` files = 1078 measured + 18 excluded), and
+`api/membershippb` — a package that is ONLY generated code — correctly vanishes as a node and
+appears in neither list.
+
+**Verdict: the hypothesis is not refuted, and has now been tested against pre-registered
+predictions on two repositories of different languages and granularities, passing both.** It
+is still not proof — two repos is two repos, and "would a maintainer actually act on this?"
+stays a human judgement — so `--layers` remains off by default and gates nothing. One
+side-prediction was flatly wrong and is recorded as such in the pre-registration
+(`rafthttp <-> etcdserver` was predicted absent from the dependency-removal list; it appears
+at static 7.00), which is the point of writing predictions down.
