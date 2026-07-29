@@ -167,6 +167,19 @@ scan must behave identically across machines.
 | `force_gate` | string | `"auto"` | `auto` gates on the estimate; `always` forces the spill path; `never` forces the resident path. The `REPRISE_MEMORY_FORCE_GATE` env var outranks this key. |
 | `pack_dir` | string (optional) | *(none)* | Directory for the spill pack's backing files, overriding the default `<scan root>/.reprise/tmp/`. Point it at real disk when the scan root sits on a small or RAM-backed volume: spilling onto tmpfs still occupies RAM, which defeats the spill, and can exhaust a small tmpfs outright on a large scan. |
 
+## `[metrics]`
+
+Knobs for `reprise metrics` only. **None of these enters the cache key** — they
+select which commits a metrics run walks and which co-change pairs it reports, and
+change no extracted fingerprint. Feeding one into the key would silently invalidate
+every cached file the first time somebody tuned a report threshold.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `cochange_max_commit_files` | int | `50` | Commits touching more than this many files are dropped from the co-change matrix as bulk-refactor noise and **counted** in the report. A 200-file rename or license-header sweep couples every pair inside it equally, swamping the pairs that co-change because they encode one decision. Dropped commits are always reported, so a thin matrix can be told from an excluded one. |
+| `cochange_min_support` | int | `2` | Minimum number of commits two files must change together before the pair is emitted. Two is the floor at which "changed together" is a pattern rather than one shared edit. Note this is what `--layers`' dependency-removal ranking means by "co-change support below the floor" — a pair absent from the co-change layer may have co-changed fewer times than this, not never. |
+| `history_max_commits` | int | `500` | Ceiling on `--history N`'s first-parent walk, and the window `--layers` uses for co-change when `--history` is not given. Bounded so a metrics run on a decade-old repo cannot silently become an afternoon's work. |
+
 ---
 
 ## Example: the dogfood config
