@@ -1,96 +1,49 @@
 //! Gate 2 — the post-extraction memory gate (memory architecture P2).
 //!
 //! One decision, made once, at a phase boundary (right after extraction, before
-//! inline), from exact unit/token counts × a validated phase-max model — never
-//! runtime RSS-watching, so the decision is deterministic per
-//! (corpus, config, budget). Under budget: trees stay resident, verify reads
+//! inline), by **reading this process's resident memory** and comparing it to the
+//! budget's hysteresis point. Under budget: trees stay resident, verify reads
 //! them directly, ZERO new work — the common case pays nothing. Over budget:
 //! `scan()` spills trees (and sequence streams) to the scan-scoped pack
 //! ([`crate::pack`]) and near-tier verify materializes pairs through the LRU.
 //!
+//! **The gate does not predict residency; it measures it.** It used to estimate
+//! from unit/token counts through a pinned phase-max model. That model was
+//! measured wrong in *both* directions — across eight corpora it under-predicted
+//! actual peak every time (0.18x-0.97x, and the 15% hysteresis covered the gap on
+//! only one of them), while at `drivers/` scale it over-predicted 26 GB against a
+//! 9.2 GB actual. A single per-node constant set cannot be both, so re-fitting
+//! only relocates the error. The dangerous direction was under-prediction: the
+//! gate staying shut when it must open is an OOM, and the containerised-CI case
+//! ([`effective_ram`]) is exactly where `reprise check` runs.
+//!
+//! Its own test could not have caught this — it asserted "never under-predicts"
+//! against the two corpora the constants were fit to.
+//!
+//! The reading was already the real decision before this: `scan()`'s per-wave
+//! guard spilled on measured RSS and then OVERWROTE the model's verdict with what
+//! actually happened. [`over_budget`] is now that one rule, used by both.
+//!
 //! **Invariant: the gate changes performance, never output** — pinned by
-//! tests/memory_gate.rs and tests/characterization.rs on both sides.
+//! tests/memory_gate.rs and tests/characterization.rs on both sides. This is what
+//! makes a reactive, non-deterministic decision admissible: identity constrains
+//! the paths, not the timing.
 
 use crate::config::{Config, MemoryCfg};
-use crate::unit::Unit;
 
-/// Resident bytes per normalized token for the canonical trees ALONE — the
-/// near-phase tree residency, with the landmark index **excluded**.
+/// Hysteresis headroom (P2): the gate trips at 85% of budget, not at 100%.
 ///
-/// This constant was 355 and it was *fused*: 355 was fit against measured peaks
-/// that necessarily included the landmark index at the then-hard-coded
-/// `FAN_OUT = 3`, so the index was in the model all along — invisibly, and welded
-/// to one fan-out. It could not respond to `retrieval.landmark_fan_out`, which is
-/// precisely the dial that moves the index (the largest memory row in a big scan).
-/// Adding an index term *on top of* 355 would have double-counted it; the fix is
-/// this decomposition, and 234 + 3 × [`PER_FANOUT_TOKEN_INDEX_BYTES`] = 342
-/// reproduces the old 355 at the default fan-out, as it must.
+/// With the decision now a *reading* rather than a prediction, this covers the
+/// residency that lands between two reads — a wave's worth of trees, the pack
+/// and spill buffers, the verify LRU, the grouped report, tree-sitter parser
+/// scratch, and allocator fragmentation (jemalloc). It is headroom against
+/// latency, not a fudge factor absorbing a modelling error.
 ///
-/// Measured by a fan_out sweep (0,1,2,3,4,6) on linux-7.1 fs / net / drivers, under
-/// **jemalloc — the shipped global allocator** (`src/main.rs`). This matters: an
-/// out-of-tree harness that misses `#[global_allocator]` measures glibc malloc, which
-/// runs ~4% LOW at fs/net and ~13% HIGH at drivers. Calibrate against the real binary.
-/// reading the index-free intercept of VmHWM vs index size: 233.3 / 215.5 / 204.8
-/// B/token. Pinned to the max — the gate must never UNDER-predict (that is an OOM;
-/// over-predicting merely spills early).
-pub const PER_TOKEN_TREE_BYTES: u64 = 234;
-
-/// Resident bytes per normalized token at the **extraction** peak, where the
-/// landmark index does not exist yet. The process peak is a MAX over phases, not a
-/// sum: below fan_out ≈ 2 the index is too small to bind and extraction sets the
-/// peak. Without this term the model would under-predict every low-fan_out scan.
-///
-/// Same sweep, the `fan_out = 0` peak: 264.7 / 243.7 / 208.7 B/token on fs / net /
-/// drivers. Pinned to the max.
-pub const PER_TOKEN_EXTRACT_BYTES: u64 = 265;
-
-/// Resident bytes of landmark index per (fan_out × normalized token) — the term
-/// the estimator was blind to.
-///
-/// Derived, not assumed. The chain, measured on all three corpora and in BOTH gate
-/// regimes (tripped at drivers, untripped at fs/net):
-///   * admitted rare peaks per token:      0.80 / 0.93 / 0.88  (mean 0.87)
-///   * index hashes per (fan_out × peak):  0.89 / 0.87 / 0.85  (mean 0.87)
-///   * RSS bytes per index hash:           65.3 / 69.2 / ~58   (mean ~64)
-///
-/// A `u128` hash is 16 B, but a hash COSTS ~64 B resident: `shared_count_pairs`
-/// materializes a 32-B `(u128, u32)` entry per hash, the per-unit `Vec<u128>`
-/// keeps its own copy plus growth slack, and the `Vec<(u32,u32)>` pair-event
-/// buffer rides on top. Counting struct sizes instead of measuring RSS is the
-/// error that once put the index at 2.6 GB when it was 8.49 GB.
-///
-/// Composing and dividing out [`VARIANT_INFLATION`]: B per
-/// fan_out per token: 35.8 / 30.0 / 28.1. Pinned to the max.
-pub const PER_FANOUT_TOKEN_INDEX_BYTES: u64 = 36;
-
-/// Inline-variant inflation: variants measure ~49-55% of plain-unit count at
-/// kernel scales (mem-arch report §0, two corroborating measurements). Applied to
-/// the whole phase-max, not just the tree term: inline variants are units, so they
-/// carry landmark hashes into the index too.
-pub const VARIANT_INFLATION: f64 = 1.55;
-
-/// RepData substrate per eligible unit (~20 subtrees × ~80 B; mem-arch report
-/// §5's method) — resident from digest time since the fused pass.
-pub const REPDATA_PER_UNIT_BYTES: u64 = 1600;
-
-/// Hysteresis headroom (P2). **Was 0.70, and its own comment said it existed to
-/// absorb "the estimator's known undercounts (landmark index, …)". That was
-/// false**: measured against resident VmHWM, the old estimator did not undercount
-/// — it OVER-predicted by +6% (fs) and +18% (net), because the index was already
-/// fused into its per-token constant. The 30% haircut was covering a term that was
-/// never missing.
-///
-/// With the index modelled explicitly the estimate lands +0.8% (fs) / +11.7% (net)
-/// over measured resident peak — conservative by construction (every constant is
-/// pinned to the max over three corpora). What is left for this fraction to cover
-/// is the genuinely unmodelled residual, and only that:
-///   * fixed overheads outside the model: pack/spill buffers, the verify LRU, the
-///     grouped report, tree-sitter parser scratch;
-///   * allocator fragmentation (jemalloc);
-///   * coefficient drift on corpora unlike the C calibration set.
-///
-/// 15% covers that with room; it is hysteresis, not a fudge factor absorbing a
-/// term we can now compute.
+/// It was 0.70 to absorb "the estimator's known undercounts". That framing
+/// outlived two rewrites and was wrong both times — first because the index was
+/// already fused into the per-token constant, then because the residual it was
+/// sized against varied 5x by corpus. Neither problem exists once the number is
+/// measured instead of modelled.
 pub const TRIP_FRACTION: f64 = 0.85;
 
 /// The Gate-2 outcome, surfaced verbatim into `Stats::memory_*` so
@@ -98,42 +51,35 @@ pub const TRIP_FRACTION: f64 = 0.85;
 #[derive(Debug, Clone, Copy)]
 pub struct GateDecision {
     pub budget_bytes: u64,
-    pub estimated_bytes: u64,
     pub over: bool,
 }
 
-/// The pinned model: post-extraction plain-token/unit counts × the landmark
-/// fan-out → estimated peak residency. Pure and environment-free — no RSS
-/// sampling, no allocator introspection, same answer on every machine.
-///
-/// The peak is a **max over two phases**, not one scalar:
-///   * extraction — trees + parser scratch, no landmark index yet;
-///   * near — trees + the landmark constellation index, which is the largest
-///     single row at scale and scales ~linearly in `fan_out`.
-///
-/// Whichever phase is taller sets VmHWM. At the default `fan_out = 3` the near
-/// phase binds on every corpus measured; at `fan_out ≤ 1` extraction binds.
-pub fn estimate_bytes(
-    plain_tokens: u64,
-    plain_units: usize,
-    inline_enabled: bool,
-    landmark_fan_out: usize,
-) -> u64 {
-    let near = plain_tokens * PER_TOKEN_TREE_BYTES
-        + plain_tokens * PER_FANOUT_TOKEN_INDEX_BYTES * landmark_fan_out as u64;
-    let extract = plain_tokens * PER_TOKEN_EXTRACT_BYTES;
-    let base = near.max(extract) + plain_units as u64 * REPDATA_PER_UNIT_BYTES;
-    if inline_enabled {
-        (base as f64 * VARIANT_INFLATION).round() as u64
-    } else {
-        base
-    }
+/// Whether `bytes` trips the gate against `budget`. A zero/absurd budget fails
+/// safe: everything trips.
+pub fn trips(bytes: u64, budget: u64) -> bool {
+    bytes as f64 >= TRIP_FRACTION * budget as f64
 }
 
-/// Whether `estimated` trips the gate against `budget` (the ~70% hysteresis
-/// point). A zero/absurd budget fails safe: everything trips.
-pub fn trips(estimated: u64, budget: u64) -> bool {
-    estimated as f64 >= TRIP_FRACTION * budget as f64
+/// **The one spill rule.** An explicit `force_gate` override if present,
+/// otherwise this process's measured resident memory against the budget's
+/// hysteresis point.
+///
+/// Both callers are this function: `scan()`'s per-wave reactive guard
+/// (`ScanSpill::should_engage`) and the post-extraction gate ([`decide`]). They
+/// used to differ — the guard read RSS, the gate consulted a token-count model —
+/// which meant the two could disagree about the same process at the same instant,
+/// and the gate's answer was discarded and overwritten by the guard's anyway.
+///
+/// A reading that cannot be taken (non-Linux) is treated as under budget: the
+/// gate exists to bound a peak it can observe, and fabricating a number to gate
+/// on is how the deleted model got here.
+pub fn over_budget(force: Option<bool>, budget_bytes: u64) -> bool {
+    match force {
+        Some(forced) => forced,
+        None => current_rss_bytes()
+            .map(|rss| trips(rss, budget_bytes))
+            .unwrap_or(false),
+    }
 }
 
 /// Smallest verify tree LRU we will ever hand out: below this, a single verify
@@ -177,28 +123,25 @@ pub fn tree_lru_bytes(budget_bytes: u64) -> u64 {
 pub const RAW_TREE_MEMO_BYTES: u64 = 32 << 20;
 
 /// The raw-tree memo's budget: unbounded under the gate (P2 — the common
-/// case, budget stays under the estimate, pays nothing beyond the
-/// projection), the measured flat floor over it. One flag, reused from the
-/// SAME [`GateDecision`] `corpus_units_from` already computed — never a
-/// second gate decision.
+/// case, residency stays under budget and pays nothing beyond the projection),
+/// the measured flat floor over it. One flag, reused from the SAME
+/// [`GateDecision`] already computed — never a second gate decision.
 pub fn raw_tree_memo_bytes(gate: &GateDecision) -> Option<u64> {
     gate.over.then_some(RAW_TREE_MEMO_BYTES)
 }
 
 /// This process's peak resident set size — the high-water mark, `VmHWM`.
 ///
-/// **Observation only. It does not, and must not, feed the gate decision**, which
-/// stays deterministic per (corpus, config, budget) per this module's contract.
-/// What it feeds is the REPORT: the measured peak is emitted alongside
-/// `memory_estimated_bytes` so the model-vs-reality delta is visible on every
-/// ordinary run.
+/// Reported, not gated on: the gate acts on CURRENT residency
+/// ([`current_rss_bytes`], via [`over_budget`]), while this high-water mark says
+/// where the peak actually landed once the scan is over. Both are emitted so a
+/// run shows what the gate saw and what it got.
 ///
-/// That delta is the whole point. Until now reprise could not observe its own
-/// memory, so every measurement bolted on an external `wait4`/`ru_maxrss`
-/// harness — and a model nobody could check against reality is how a 6.8 GB
-/// dev/prod allocator skew, a 3.3x-understated index row, and a double-counted
-/// memory "hump" all survived. The estimator is wrong by 0.59x-1.53x and cannot
-/// be fitted; the number it approximates can simply be read.
+/// Until reprise could observe its own memory, every measurement bolted on an
+/// external `wait4`/`ru_maxrss` harness — and a model nobody could check against
+/// reality is how a 6.8 GB dev/prod allocator skew, a 3.3x-understated index row,
+/// and a double-counted memory "hump" all survived. The gate's own model was the
+/// last of those; it is gone, for the same reason.
 ///
 /// Linux only (`/proc/self/status`): `None` elsewhere, and the stat then reports
 /// 0 rather than a fabricated figure.
@@ -281,7 +224,7 @@ fn effective_ram(host: u64, cgroup: Option<u64>) -> u64 {
 
 /// The force override: `REPRISE_MEMORY_FORCE_GATE` env var (harness knob),
 /// then `memory.force_gate` config. `Some(true)` = spill, `Some(false)` =
-/// resident, `None` = decide on the estimate.
+/// resident, `None` = decide on the measured reading.
 ///
 /// `pub(crate)`: Step 2b's per-wave `ScanSpill` (`src/lib.rs`) reads this
 /// once, up front, so its pressure flip can honor `force_gate = always` /
@@ -301,26 +244,18 @@ pub(crate) fn force_override(cfg: &Config) -> Option<bool> {
     parse(&cfg.memory.force_gate)
 }
 
-/// Gate 2, composed: called by `scan()` once, right after `corpus_units`
-/// returns (every unit is plain at that point — the variant term is modeled
-/// by [`VARIANT_INFLATION`], since inline has not run yet).
-pub fn decide(units: &[Unit], cfg: &Config) -> GateDecision {
+/// Gate 2, composed: called once at the extraction boundary, where every tree
+/// exists and nothing has spilled — so the reading [`over_budget`] takes is of
+/// exactly the residency the gate is deciding about.
+///
+/// On `scan()`'s streaming path this decision is superseded by whether the
+/// per-wave guard actually engaged; it stands on its own only for the
+/// resident-out path (`corpus_units_from`), which never spills.
+pub fn decide(cfg: &Config) -> GateDecision {
     let budget_bytes = resolve_budget(&cfg.memory);
-    let plain_tokens: u64 = units.iter().map(|u| u64::from(u.token_count)).sum();
-    let estimated_bytes = estimate_bytes(
-        plain_tokens,
-        units.len(),
-        cfg.inline.enabled,
-        cfg.retrieval.landmark_fan_out,
-    );
-    let over = match force_override(cfg) {
-        Some(forced) => forced,
-        None => trips(estimated_bytes, budget_bytes),
-    };
     GateDecision {
         budget_bytes,
-        estimated_bytes,
-        over,
+        over: over_budget(force_override(cfg), budget_bytes),
     }
 }
 
@@ -361,6 +296,45 @@ mod budget_tests {
     fn a_zero_cgroup_limit_is_ignored_rather_than_starving_the_budget() {
         let host = 31 << 30;
         assert_eq!(effective_ram(host, Some(0)), host);
+    }
+}
+
+#[cfg(test)]
+mod spill_rule_tests {
+    use super::*;
+
+    /// There is exactly ONE spill rule, and both callers must be it: the
+    /// per-wave reactive guard (`ScanSpill::should_engage`) and the
+    /// post-extraction gate ([`decide`]). Before this, the wave guard read RSS
+    /// while the gate consulted a token-count model, so the two could disagree
+    /// about the same process at the same instant — and the gate's answer was
+    /// then discarded and overwritten by the guard's anyway.
+    #[test]
+    fn an_explicit_force_outranks_the_reading_in_both_directions() {
+        // `always` trips against a budget nothing could reach; `never` holds
+        // under against a budget everything blows through. The reading is not
+        // consulted in either case.
+        assert!(over_budget(Some(true), u64::MAX));
+        assert!(!over_budget(Some(false), 1));
+    }
+
+    /// A zero/garbage budget must fail SAFE — spill rather than pretend there is
+    /// room. Mirrors [`trips`]'s own contract at the rule level.
+    #[test]
+    fn a_zero_budget_fails_safe_by_spilling() {
+        assert!(over_budget(None, 0));
+    }
+
+    /// The `auto` path is a reading, not a prediction: an unreachable budget is
+    /// under, and this asserts the reading is actually consulted rather than
+    /// stubbed to a constant (a stub passes one of these two, never both).
+    #[test]
+    fn auto_compares_measured_rss_against_the_budget() {
+        assert!(!over_budget(None, u64::MAX));
+        assert!(
+            over_budget(None, 1 << 20),
+            "1 MiB budget must trip — this process's RSS is far above it"
+        );
     }
 }
 

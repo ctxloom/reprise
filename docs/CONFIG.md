@@ -148,23 +148,36 @@ New section (D19) — the version-keyed on-disk index under `.reprise/cache/`.
 
 ## `[memory]`
 
-The post-extraction memory gate (`src/memory.rs`). Right after extraction reprise
-estimates the scan's resident bytes from exact unit/token counts, once, and
-decides: under budget, normalized trees stay in memory and the scan pays nothing
-extra; over budget, trees and sequence streams spill to a scan-scoped pack and
-near-tier verification materializes pairs through an LRU. **The gate changes
-performance, never output** — the same corpus reports the same findings on either
-side of it. It trips at 70% of the budget, so the headroom absorbs the
-estimator's known undercounts.
+The memory gate (`src/memory.rs`). reprise **reads its own resident memory** and
+compares it to the budget: under budget, normalized trees stay in memory and the
+scan pays nothing extra; over budget, trees and sequence streams spill to a
+scan-scoped pack and near-tier verification materializes pairs through an LRU.
+Spilling engages reactively during extraction, and again at the extraction
+boundary. It trips at 85% of the budget — headroom for the residency that lands
+between two readings.
+
+**The gate changes performance, never output** — the same corpus reports the same
+findings on either side of it, verified by scanning with the gate forced off and
+forced on and diffing the reports.
+
+Because the decision is a measurement, it is not perfectly reproducible: a scan
+near the trip point may spill on one run and not the next, depending on what else
+the machine is doing. That is deliberate. The gate previously *predicted*
+residency from unit and token counts, and the prediction was measured wrong in
+both directions — under-predicting actual peak on every corpus in an eight-corpus
+sweep (by up to 5x) while over-predicting at Linux-kernel scale. Under-prediction
+is the dangerous direction: it leaves the gate shut when it must open, which in a
+memory-capped CI container is an OOM kill. Pin `force_gate` when you need a fixed
+path rather than a measured one.
 
 Most scans never need this section. Reach for it on very large corpora, or when a
-scan must behave identically across machines.
+scan must take the same path every time.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `budget_fraction` | float | `0.5` | Fraction of detected system RAM to budget for the scan. Used whenever `budget_bytes` is unset. |
-| `budget_bytes` | int (optional) | *(none)* | Explicit budget in bytes. Outranks `budget_fraction`. Pin it when the gate decision must be reproducible across machines — a fraction of RAM is a different number on every host. |
-| `force_gate` | string | `"auto"` | `auto` gates on the estimate; `always` forces the spill path; `never` forces the resident path. The `REPRISE_MEMORY_FORCE_GATE` env var outranks this key. |
+| `budget_bytes` | int (optional) | *(none)* | Explicit budget in bytes. Outranks `budget_fraction`. Pin it to hold the budget steady across machines — a fraction of RAM is a different number on every host. (This fixes the *threshold*, not the decision: what the gate compares against it is measured, so a scan near the trip point can still go either way. Use `force_gate` to fix the path itself.) |
+| `force_gate` | string | `"auto"` | `auto` gates on measured resident memory; `always` forces the spill path; `never` forces the resident path. The `REPRISE_MEMORY_FORCE_GATE` env var outranks this key. |
 | `pack_dir` | string (optional) | *(none)* | Directory for the spill pack's backing files, overriding the default `<scan root>/.reprise/tmp/`. Point it at real disk when the scan root sits on a small or RAM-backed volume: spilling onto tmpfs still occupies RAM, which defeats the spill, and can exhaust a small tmpfs outright on a large scan. |
 
 ## `[metrics]`

@@ -65,7 +65,7 @@ pub struct MemoryCfg {
     /// Explicit budget in bytes — outranks `budget_fraction`; pin it for
     /// reproducible gate decisions (CI, cross-machine comparisons).
     pub budget_bytes: Option<u64>,
-    /// "auto" (default: gate on the estimate) | "always" | "never". The
+    /// "auto" (default: gate on measured resident memory) | "always" | "never". The
     /// `REPRISE_MEMORY_FORCE_GATE` env var outranks this key (the harness knob
     /// for forcing the spill path on small corpora without a config file).
     pub force_gate: String,
@@ -620,7 +620,7 @@ impl Config {
         )?;
         // `memory.force_gate`'s consumer (src/memory.rs `force_override`) treats an
         // unknown value as "auto" — a typo like "alway" would silently gate on the
-        // estimate instead of forcing the spill path.
+        // measured reading instead of forcing the spill path.
         validate_enum(
             "[memory] force_gate",
             &self.memory.force_gate,

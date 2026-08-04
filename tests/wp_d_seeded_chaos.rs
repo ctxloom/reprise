@@ -59,7 +59,6 @@ fn strip_volatile(report: &mut reprise::ScanReport) {
     report.stats.memory_gate_rss_bytes = 0;
     report.stats.memory_extract_peak_bytes = 0;
     report.stats.memory_budget_bytes = 0;
-    report.stats.memory_estimated_bytes = 0;
     report.stats.memory_gate_tripped = false;
     report.stats.memory_spilled_trees = 0;
     report.stats.memory_pack_bytes = 0;

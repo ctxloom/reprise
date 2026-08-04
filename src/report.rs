@@ -207,7 +207,6 @@ pub struct Stats {
     /// the WP's only permitted output addition; the byte-identity harness
     /// strips `stats.phase_ms`, `stats.duration_ms` and `stats.memory_*`.
     pub memory_budget_bytes: u64,
-    pub memory_estimated_bytes: u64,
     pub memory_gate_tripped: bool,
     /// Trees spilled to the scan-scoped pack (plain at gate-trip + variants at
     /// `finish_variant`); 0 under the gate.
@@ -217,18 +216,14 @@ pub struct Stats {
     /// Tree-pack LRU traffic during near-tier verify (hit-rate = hits/(hits+misses)).
     pub memory_lru_hits: u64,
     pub memory_lru_misses: u64,
-    /// MEASURED peak resident bytes (`VmHWM`), reported next to
-    /// `memory_estimated_bytes` so the model-vs-reality delta is visible on every
-    /// run rather than only when someone straps on an external harness. The
-    /// estimate is wrong by 0.59x-1.53x across corpora and cannot be fitted; this
-    /// is the number it was approximating. 0 on platforms that do not expose it.
+    /// MEASURED peak resident bytes (`VmHWM`) for the whole scan — where the peak
+    /// actually landed, against the budget the gate was working to. 0 on platforms
+    /// that do not expose it.
     pub memory_peak_bytes: u64,
-    /// MEASURED resident bytes AT THE GATE DECISION — every tree exists, nothing
-    /// has spilled, and `memory_estimated_bytes` is the model of exactly this.
-    /// Put them side by side and the estimator's error is a subtraction rather
-    /// than an argument. (It is NOT extraction's peak: the digests are built after
-    /// this point and cost GiB — conflating the two produced a wrong conclusion
-    /// once already.)
+    /// MEASURED resident bytes AT THE GATE DECISION — every tree exists and
+    /// nothing has spilled, so this is the reading the gate acted on. (It is NOT
+    /// extraction's peak: the digests are built after this point and cost GiB —
+    /// conflating the two produced a wrong conclusion once already.)
     pub memory_gate_rss_bytes: u64,
     /// MEASURED high-water (`VmHWM`) at the END of extraction — after the digests,
     /// which the gate-decision reading above precedes. This is extraction's true

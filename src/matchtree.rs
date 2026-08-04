@@ -76,10 +76,10 @@ pub struct RetrievalStats {
     pub landmark_index_size: usize,
     /// Rare peaks admitted by the rarity gate, summed over units — the seed count the
     /// constellation index is built from (`landmark_index_size ≈ fan_out × this`, less
-    /// dedup and the per-unit tail). Counted because `memory::estimate_bytes` models the
-    /// index from `total_tokens`, and the peaks-per-token ratio is the load-bearing link
-    /// between them: this counter is what lets the next person re-check it instead of
-    /// trusting the constant.
+    /// dedup and the per-unit tail). Counted because the index is the largest single
+    /// resident row at scale, and the peaks-per-token ratio is what makes its size
+    /// predictable from a scan's token count — the link a memory investigation needs
+    /// measured rather than assumed.
     pub landmark_admitted_peaks: usize,
 }
 

@@ -45,6 +45,20 @@ The initial implementation, built in four phases against the Rev 9 spec
 - All four wave-1 resolvers audited against the same question: what happens when a
   repo has more than one root (D66).
 
+### Memory gate
+- The spill gate now **measures** resident memory instead of predicting it. It
+  previously estimated the scan's residency from unit and token counts; measured across
+  eight corpora that model under-predicted actual peak every time — by up to 5x, past
+  the gate's own 15% hysteresis on seven of the eight — while over-predicting at
+  Linux-kernel scale. Under-prediction leaves the gate shut when it must open, which in
+  a memory-capped CI container is an OOM kill (D70).
+- Removed: `memory_estimated_bytes` from scan stats, and the five calibration constants
+  behind the model. `memory_peak_bytes` and `memory_gate_rss_bytes` remain.
+- The gate decision is no longer reproducible per (corpus, config, budget): a scan near
+  the trip point may spill on one run and not the next. Output is unaffected — verified
+  byte-identical before/after on eight corpora and resident-vs-spilled on four. Pin
+  `force_gate` to fix the path.
+
 ### Phase 1 — skeleton + exact tier (Rust, Python)
 - tree-sitter parsing, unit extraction, and normalization (strip/loop-decompose/
   abstract identifiers+literals/dead-syntax); whole-unit Merkle structural hash and

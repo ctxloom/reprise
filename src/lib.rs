@@ -379,17 +379,16 @@ fn extract_corpus(
     // parallel pass computes every plain unit's digest while the trees are
     // still resident (variants get theirs at the `finish_variant` tail), and
     // `scan()` spills the trees to the scan-scoped pack. ----
-    let mut gate = memory::decide(&units, config);
-    // The extraction boundary: every tree exists, nothing has spilled yet, and the
-    // gate is deciding from a MODEL of the very residency now sitting in RAM. Read
-    // it. The reading changes no decision — it makes the model auditable on every
-    // run instead of only under an external harness.
+    // The extraction boundary: every tree exists and nothing has spilled yet, so
+    // the reading the gate takes here is of exactly the residency it is deciding
+    // about.
     stats.memory_gate_rss_bytes = memory::current_rss_bytes().unwrap_or(0);
+    let mut gate = memory::decide(config);
     if let Some(spill) = sink.as_mut() {
         // Step 2b, E4/E5 (pre-resolved): the `Some` path's gate means "did
-        // spilling ever engage" — pressure-driven, not the estimate `decide`
-        // computed above. `budget_bytes`/`estimated_bytes` still come from
-        // `decide` (the reported model, unchanged); only `over` differs.
+        // spilling ever engage" — what the per-wave guard actually did, which
+        // supersedes the single reading `decide` took at this boundary.
+        // `budget_bytes` still comes from `decide`; only `over` differs.
         // `digests` was already built incrementally in the wave loop above
         // (empty iff spilling never engaged) — nothing left to do here.
         gate.over = spill.spilling;
@@ -544,16 +543,13 @@ impl ScanSpill {
     /// `force = always` engages unconditionally (from the very first
     /// `after_wave` call — "spill from wave 0"); `force = never` never
     /// engages, full stop, regardless of measured pressure; `auto` (`force =
-    /// None`) is the reactive guard `src/store.rs` describes: spill once RSS
-    /// clears the same `TRIP_FRACTION` hysteresis point the estimate-based
-    /// gate uses (`memory::trips`, reused rather than re-implemented).
+    /// None`) spills once RSS clears the `TRIP_FRACTION` hysteresis point.
+    ///
+    /// This is `memory::over_budget` — the same rule Gate 2 itself now applies,
+    /// shared rather than re-implemented, so the wave guard and the gate cannot
+    /// disagree about the same process at the same instant.
     fn should_engage(&self) -> bool {
-        match self.force {
-            Some(forced) => forced,
-            None => memory::current_rss_bytes()
-                .map(|rss| memory::trips(rss, self.budget_bytes))
-                .unwrap_or(false),
-        }
+        memory::over_budget(self.force, self.budget_bytes)
     }
 
     /// Spill — and, for each unit, compute-then-spill its digest —
@@ -1365,15 +1361,15 @@ pub fn scan_source(
     phase("assemble", &mut stats, Instant::now());
     stats.duration_ms = started.elapsed().as_millis() as u64;
 
-    // The scan is over: read the high-water mark. Emitted beside
-    // `memory_estimated_bytes` so every ordinary run shows what the model got
-    // wrong — the feedback loop whose absence let six load-bearing numbers drift.
+    // The scan is over: read the high-water mark. Emitted beside the gate's own
+    // reading and its budget, so every ordinary run shows what the gate saw and
+    // where the peak actually landed — the feedback loop whose absence let six
+    // load-bearing numbers drift.
     stats.memory_peak_bytes = memory::peak_rss_bytes().unwrap_or(0);
 
     // Gate-2 observability (approved amendment: `memory_*` are the WP's only
     // output additions; the identity harness strips them alongside timing).
     stats.memory_budget_bytes = gate.budget_bytes;
-    stats.memory_estimated_bytes = gate.estimated_bytes;
     stats.memory_gate_tripped = gate.over;
     stats.memory_spilled_trees = spilled_trees;
     if let Some(p) = &packs {

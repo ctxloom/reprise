@@ -36,15 +36,26 @@ pub struct RawFileKey {
     pub unit_count: u32,
 }
 
+/// Per-token weight for LRU accounting. **Not a peak prediction** — it is the
+/// relative weight by which this cache decides what to evict first, so a
+/// constant-factor error only rescales the effective LRU size uniformly. That
+/// is why it survives while the gate's per-token constants did not: the gate
+/// compared its model against an absolute budget, where being wrong meant an
+/// OOM, and its own measurements showed it 0.18x-0.97x off. Here nothing is
+/// compared to reality, and the memo's miss curve was measured FLAT in LRU size
+/// (32 MiB and 256 MiB within 2 MiB of the same peak).
+///
+/// 234 B/token, the index-free intercept of VmHWM vs index size measured on
+/// linux-7.1 fs/net/drivers under jemalloc.
+const LRU_WEIGHT_PER_TOKEN_BYTES: u64 = 234;
+
 /// Approximate resident bytes of one file's decoded raw trees — `NormNode` has
-/// no `size_of` today, so this approximates via `token_count()` × the SAME
-/// per-token constant `memory.rs` already uses to estimate canonical-tree
-/// residency (`memory::PER_TOKEN_TREE_BYTES`) — consistent with, not a second
-/// independent guess at, the rest of the memory model.
+/// no `size_of` today, so this approximates via `token_count()` ×
+/// [`LRU_WEIGHT_PER_TOKEN_BYTES`].
 fn estimate_bytes(trees: &[NormNode]) -> u64 {
     trees
         .iter()
-        .map(|t| u64::from(t.token_count()) * crate::memory::PER_TOKEN_TREE_BYTES)
+        .map(|t| u64::from(t.token_count()) * LRU_WEIGHT_PER_TOKEN_BYTES)
         .sum()
 }
 

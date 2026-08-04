@@ -2042,3 +2042,80 @@ spellings and compares every partition's counters.
 This is the class of bug this whole effort keeps surfacing: not a crash, not a wrong-looking
 number, but a **plausible** number that is wrong, produced by an assumption nobody stated. It
 was found only because a measurement was run twice by different paths.
+
+## D70 — the memory gate reads residency instead of predicting it; the estimator is deleted (2026-08-04)
+
+Gate 2 decided whether to spill by **estimating** the scan's resident bytes from unit and token
+counts through a pinned phase-max model. That model is deleted. The gate now reads
+`/proc/self/status` and compares the reading to the budget's hysteresis point, through one rule
+(`memory::over_budget`) shared with `scan()`'s per-wave spill guard.
+
+**The measurement that killed it.** Re-measured on the shipping release binary (jemalloc) with
+the gate forced off, across eight corpora, using reprise's own `memory_estimated_bytes` /
+`memory_peak_bytes` rather than an external harness:
+
+| corpus | lang | tokens | est MB | act MB | est/act |
+|---|---|---:|---:|---:|---:|
+| flask | py | 52,238 | 31.2 | 84.7 | 0.369 |
+| cobra | go | 58,477 | 32.5 | 178.6 | **0.182** |
+| click | py | 75,426 | 44.1 | 95.4 | 0.463 |
+| gin | go | 92,819 | 52.4 | 212.3 | 0.247 |
+| serde | rs | 101,778 | 58.3 | 166.1 | 0.351 |
+| ripgrep | rs | 118,155 | 69.5 | 214.5 | 0.324 |
+| curl | c | 734,417 | 405.3 | 419.5 | 0.966 |
+| redis | c | 1,112,830 | 618.2 | 783.5 | 0.789 |
+
+It **under-predicted on every one**, and `TRIP_FRACTION`'s 15% hysteresis covered the gap on
+only one (curl). The code asserted the opposite: `memory.rs` claimed the estimate landed "+0.8%
+(fs) / +11.7% (net) **over** measured resident peak — conservative by construction". That was
+calibrated on three corpora and does not generalize.
+
+**Why it could not be re-fit.** The error **flips sign with scale**: this population
+under-predicts, while at `drivers/` the same model over-predicted 26 GB against 9.2 GB actual.
+No single per-node constant set is both 5x low on cobra and 2.8x high on drivers, so any
+coefficient chosen to fix one end moves the error to the other — which is what `free-yoga`
+already recorded from the opposite direction. A fixed floor does not rescue it either: fitting
+`act = 103.9 MB + 1.009 x est` leaves -26%..+60% per-corpus error, and two corpora with token
+masses 12% apart (cobra 58,477, flask 52,238) differ **2.1x** in actual peak — the model's only
+inputs cannot separate them. There is a real per-language component the model has no term for
+(bytes/token: C 571-704, py 1,265-1,621, rs 1,632-1,816, go 2,287-3,055 — 5.3x between
+languages, 1.11-1.34x within), but language and corpus size are aliased in this population (C
+appears only at the large end, Go only at the small), so that is a lead, not a fitted term.
+
+**Why it mattered.** Under-prediction is the dangerous direction — the gate stays shut when it
+must open. In a 2 GiB cgroup the budget resolves to 1 GiB and the gate trips at 850 MB
+*estimated*; at these ratios actual peak is well past 1 GiB, so the cgroup kills the scan before
+the gate that exists to prevent exactly that ever opens. `memory.rs` names the containerised-CI
+case as "exactly where `reprise check` runs".
+
+**Why the deletion is small rather than a rewrite.** The reading was already the real decision.
+`scan()`'s per-wave guard spilled on measured RSS, and then **overwrote the model's verdict**
+with what actually happened (`gate.over = spill.spilling`). The estimator ran after extraction,
+steering nothing, and its one remaining consumer — the resident-out `corpus_units_from` path —
+has no shipping caller. Deleted with it: `estimate_bytes` and five calibration constants
+(`PER_TOKEN_TREE_BYTES`, `PER_TOKEN_EXTRACT_BYTES`, `PER_FANOUT_TOKEN_INDEX_BYTES`,
+`VARIANT_INFLATION`, `REPDATA_PER_UNIT_BYTES`) and the `memory_estimated_bytes` stat.
+`TRIP_FRACTION` stays — the measured path uses it. `rawmemo.rs` keeps a 234 B/token weight as
+`LRU_WEIGHT_PER_TOKEN_BYTES`, renamed and documented for what it is: relative eviction
+accounting, where a constant-factor error only rescales the cache uniformly, never compared to
+an absolute budget.
+
+**What the old test could not have caught.** `estimator_tracks_measured_peaks_on_the_calibration_corpora`
+asserted "never under-predicts" against hardcoded fs/net figures — **the two corpora the
+constants were fit to**. A calibration-set tautology. Its replacements assert a property a model
+cannot fake: the gate's decision must move when the process actually allocates 512 MiB, with no
+change to corpus or config. Those live in their own integration binary, because both RSS and
+`REPRISE_MEMORY_FORCE_GATE` are process-global and the neighbouring scan tests perturbed each —
+observed, not anticipated.
+
+**Identity.** Verified on both axes. Before-vs-after across all eight corpora (3,150 groups):
+byte-identical with `memory_*`/timing stripped. Resident-vs-forced-spill on the new binary
+(click, serde, ripgrep, redis — redis genuinely spilling 16,600 trees into a 170 MB pack):
+byte-identical. P2 holds — the gate changes performance, never output, which is what makes a
+reactive, non-deterministic decision admissible: identity constrains the paths, not the timing.
+
+**The cost, stated.** The gate decision is no longer reproducible per (corpus, config, budget);
+a scan near the trip point may spill on one run and not the next. `memory.rs` previously
+declared that determinism a contract ("**must not** feed the gate decision"). That contract was
+already false on the shipping path, where the per-wave guard's RSS-driven answer overwrote the
+model's. `force_gate` pins the path for anyone who needs one.
