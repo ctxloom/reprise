@@ -519,7 +519,7 @@ fn ir_pass_and_fold(
     cfg: &Config,
     label_interner: &std::sync::Arc<crate::intern::LabelInterner>,
 ) -> (NormNode, Vec<RepeatFinding>) {
-    let expanded = ir_relower_recursion(expanded, root_name);
+    let expanded = ir_relower_recursion(expanded, root_name, label_interner);
     let tree = crate::frontend::run_passes(
         expanded,
         lang,
@@ -541,7 +541,21 @@ fn ir_pass_and_fold(
 /// variant that became self-recursive by inlining its SCC partner needs it re-applied
 /// on the lowered body before the passes. Needs the unit's own name + simple param
 /// names — both still present as `Raw` labels on the lowered tree.
-fn ir_relower_recursion(mut unit: NormNode, name: &str) -> NormNode {
+///
+/// Takes the scan's `label_interner` rather than letting the disabled sink mint its own.
+/// `TransformLog::disabled()` calls `LabelInterner::new()`, a fresh 128-shard `DashMap`,
+/// built and dropped **once per inline variant** — 216,728 throwaway sharded maps at
+/// `drivers/` scale. Beyond the churn, a disabled log carrying an *unrelated* interner is
+/// the latent panic `pass.rs:950` warns about: `edit::apply` resolves through
+/// `log.label_interner()` on several unguarded paths, and a fresh interner holds none of
+/// the tree's ids. `lower_tail_recursion` happens not to reach `apply` today — it only
+/// `record`s, which a disabled log no-ops — so passing the real interner makes "the log's
+/// interner IS the tree's interner" hold structurally rather than by that coincidence.
+fn ir_relower_recursion(
+    mut unit: NormNode,
+    name: &str,
+    label_interner: &std::sync::Arc<crate::intern::LabelInterner>,
+) -> NormNode {
     let param_field = crate::intern::Field::intern("param");
     let mut params: Vec<Box<str>> = Vec::new();
     for c in &unit.children {
@@ -565,7 +579,7 @@ fn ir_relower_recursion(mut unit: NormNode, name: &str) -> NormNode {
         name,
         &params,
         body,
-        &mut crate::ir::transform::TransformLog::disabled(),
+        &mut crate::ir::transform::TransformLog::disabled_with(label_interner.clone()),
     );
     unit.children.insert(idx, body);
     unit
