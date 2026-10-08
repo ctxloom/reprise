@@ -1203,6 +1203,14 @@ call. Consequence to remember: **a Windows memory figure is not comparable to an
 allocator gate silently forks the memory profile, and the fork will be discovered — expensively — only
 after budgets have been built on the wrong branch of it.
 
+**Amendment (2026-10-08, owner ruling): macOS joins Windows on the system allocator.** reprise's first
+release failed on both apple-darwin targets: `tikv-jemalloc-sys` does not cross-compile under
+cargo-zigbuild (the release toolchain) — its configure step fails on a missing `sys/syscall.h`. The gate
+is now `cfg(not(any(target_os = "windows", target_os = "macos")))`. The invariant: **jemalloc wherever it
+builds and has been measured; Windows and macOS use the system allocator.** macOS's system allocator is
+**unmeasured** on reprise's workload (a follow-up measures it), so a macOS memory figure is not comparable
+to a jemalloc target's. musl keeps jemalloc (D42's ~16x finding is untouched).
+
 ---
 
 ## D50 — The inliner's SCC bypass is rationed (`max_scc_depth`), with an aggregate node backstop (2026-07-11)

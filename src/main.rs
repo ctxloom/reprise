@@ -2,15 +2,17 @@ use anyhow::bail;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-// jemalloc is the global allocator on every target EXCEPT Windows — ONE allocator on
-// every platform that can build it, so the dev/CI build and the shipped binary share an
+// INVARIANT: jemalloc is the global allocator wherever it builds AND has been
+// measured; Windows and macOS use the system allocator. ONE allocator on every
+// platform that can build it, so the dev/CI build and the shipped binary share an
 // allocator. That uniformity is the point: a per-target allocator gate means the memory
 // profile every budget is reasoned from belongs to a build no user runs.
 //
 // Two independent, separately-measured reasons to want jemalloc at all:
 //
 //  1. musl: the default musl allocator is ~16x slower than glibc under the
-//     rayon-parallel scan (77s vs 4.7s on the 500k perf corpus).
+//     rayon-parallel scan (77s vs 4.7s on the 500k perf corpus). Linux ships
+//     musl-static (D42), so musl MUST keep jemalloc.
 //
 //  2. glibc: glibc malloc cannot give back the trees the memory gate frees. Extraction
 //     packs ~12.7 GB of `NormNode` (64 B each) into rayon's per-thread arenas as
@@ -30,9 +32,15 @@ use std::path::PathBuf;
 // Windows is excluded, not by choice: tikv-jemalloc-sys fails to build for
 // x86_64-pc-windows-gnu (reprise's shipped Windows target) — confirmed by attempting
 // it — mirroring long-unresolved upstream Windows gaps in jemalloc itself. Windows
-// keeps the system allocator. A Windows memory figure is therefore NOT comparable to
-// any other target's.
-#[cfg(not(target_os = "windows"))]
+// keeps the system allocator.
+//
+// macOS is excluded, not by choice: tikv-jemalloc-sys does not cross-compile for
+// either apple-darwin target under cargo-zigbuild (the release toolchain) — its
+// configure step fails on a missing `sys/syscall.h`. macOS keeps the system
+// allocator, which is UNMEASURED on reprise's workload (a follow-up measures it).
+//
+// A Windows or macOS memory figure is therefore NOT comparable to a jemalloc target's.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 

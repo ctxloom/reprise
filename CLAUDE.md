@@ -28,8 +28,8 @@ each discovered only by measuring, and every one load-bearing at the time:
   so dev/CI/release-on-glibc ran plain glibc malloc (22.7 GB) while only the shipped musl binary got a
   fast allocator (15.8 GB) — a **6.8 GB dev/prod skew**, and a whole optimization campaign aimed at a
   build no user runs. The gate itself was the bug. reprise now runs **one allocator (jemalloc) on
-  every target that can build it** (all but Windows), so the profile you measure is the profile that
-  ships.
+  every target that can build it** (all but Windows and macOS — macOS's system allocator is
+  unmeasured, D49 amendment), so the profile you measure is the profile that ships.
 - *"The bag layer catches clone families landmark misses."* It never proposed a single pair landmark
   did not. Zero unique yield, on every corpus — and always on, for the life of the project, because
   nothing counted it. It is deleted.
