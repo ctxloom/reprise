@@ -35,8 +35,9 @@ use std::path::PathBuf;
 // keeps the system allocator.
 //
 // macOS is excluded, not by choice: tikv-jemalloc-sys does not cross-compile for
-// either apple-darwin target under cargo-zigbuild (the release toolchain) — its
-// configure step fails on a missing `sys/syscall.h`. macOS keeps the system
+// either apple-darwin target under cargo-zigbuild (the darwin release toolchain
+// when this was decided; darwin now builds natively on a macOS runner, where
+// jemalloc is untried) — its configure step fails on a missing `sys/syscall.h`. macOS keeps the system
 // allocator, which is UNMEASURED on reprise's workload (a follow-up measures it).
 //
 // A Windows or macOS memory figure is therefore NOT comparable to a jemalloc target's.

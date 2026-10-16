@@ -82,8 +82,9 @@ xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 # unmerged fix attempt). This is a hard build failure, not a judgment call; Windows
 # keeps the system allocator.
 # macOS is excluded, not by choice: tikv-jemalloc-sys does not cross-compile for
-# either apple-darwin target under cargo-zigbuild (the release toolchain) — its
-# configure step fails on a missing `sys/syscall.h`. macOS keeps the system allocator,
+# either apple-darwin target under cargo-zigbuild (the darwin release toolchain
+# when this was decided; darwin now builds natively on a macOS runner, where
+# jemalloc is untried) — its configure step fails on a missing `sys/syscall.h`. macOS keeps the system allocator,
 # which is UNMEASURED on reprise's workload (a follow-up measures it); until then a
 # macOS memory figure is not comparable to a jemalloc target's.
 [target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]

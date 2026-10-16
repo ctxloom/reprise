@@ -2,31 +2,43 @@
 #
 # reprise release config. Mirrors ctxloom's GoReleaser setup (GitHub Release +
 # Homebrew cask to ctxloom/homebrew-tap), adapted for a Rust crate: the `rust`
-# builder cross-compiles via cargo-zigbuild + zig instead of the Go toolchain.
+# builder drives cargo instead of the Go toolchain — cargo-zigbuild + zig for
+# Linux/Windows, native cargo for macOS (see builds below).
 #
 # Validate locally without publishing:  just release-snapshot
-# (equivalently: goreleaser release --snapshot --clean --skip=publish)
+# (on a non-macOS host that skips the darwin build; see the justfile recipe)
 version: 2
 
 project_name: reprise
 
 builds:
-  # cargo-zigbuild cross-compiles all four targets from a single Linux runner;
-  # zig cc compiles the tree-sitter grammars' C. GoReleaser maps each Rust
-  # target triple to {{.Os}}/{{.Arch}} for the archive/cask names below (the libc
-  # is dropped from the label, so linux archives stay reprise_<ver>_linux_<arch>).
+  # Two builds, one per toolchain; both feed the same archives and cask.
+  #
+  # The whole release runs on ONE macOS runner (release-completer.yml,
+  # release-dryrun.yml). GoReleaser OSS cannot merge builds made on different
+  # runners — `release --split` / `continue --merge` and the `prebuilt` builder
+  # are GoReleaser Pro only — so the darwin targets, which must link natively
+  # against the macOS SDK, pull the other targets onto the macOS host with them.
+  #
+  # GoReleaser maps each Rust target triple to {{.Os}}/{{.Arch}} for the
+  # archive/cask names below (the libc is dropped from the label, so linux
+  # archives stay reprise_<ver>_linux_<arch>).
+
+  # Linux + Windows: cargo-zigbuild cross-compiles; zig cc compiles the
+  # tree-sitter grammars' C. zig is hermetic, so these build the same on the
+  # macOS release runner as on a Linux dev box.
   #
   # Linux targets are *-musl (fully STATIC): no libc dependency, so the binaries
   # run on any Linux regardless of glibc — a glibc build made on a newer-glibc
   # host fails on older images (e.g. Debian bookworm). zig supplies musl's C
   # toolchain for the tree-sitter grammars, so the old "musl needs musl-tools"
-  # blocker (DECISIONS.md D34) no longer applies. macOS is not glibc; left as-is.
+  # blocker (DECISIONS.md D34) no longer applies.
   - id: reprise
     builder: rust
     binary: reprise
     tool: cargo-zigbuild
     command: build
-    flags:
+    flags: &reprise_cargo_flags
       - --release
       # Cargo.toml is a workspace with additive crates/ members (server-core,
       # mcp, lsp); disambiguate so the rust builder builds the CLI, not a sub-crate.
@@ -34,17 +46,37 @@ builds:
     targets:
       - x86_64-unknown-linux-musl
       - aarch64-unknown-linux-musl
-      - x86_64-apple-darwin
-      - aarch64-apple-darwin
       # Windows amd64 only (parity with ctxloom/taskloom/ltk — no aarch64-windows).
       # -gnu (not -msvc) so zig cc still supplies the cross C toolchain the
-      # tree-sitter grammars need, exactly as it does for the musl/darwin targets.
+      # tree-sitter grammars need, exactly as it does for the musl targets.
       - x86_64-pc-windows-gnu
+
+  # macOS: plain `cargo build`, natively, against the runner's Xcode SDK. zig
+  # ships no macOS SDK, and sysinfo's objc2-* dependencies link against system
+  # frameworks (libobjc, IOKit, ...), so darwin cannot cross-link from Linux.
+  # The arm64 runner builds x86_64-apple-darwin too: Apple's toolchain targets
+  # both architectures.
+  #
+  # Skipped when REPRISE_SKIP_DARWIN is set — and ONLY then. `just
+  # release-snapshot` sets it on a non-macOS host so the other targets can be
+  # checked locally; CI never sets it, so a release that cannot build darwin
+  # fails instead of shipping without it.
+  - id: reprise-darwin
+    builder: rust
+    binary: reprise
+    tool: cargo
+    command: build
+    flags: *reprise_cargo_flags
+    skip: '{{ isEnvSet "REPRISE_SKIP_DARWIN" }}'
+    targets:
+      - x86_64-apple-darwin
+      - aarch64-apple-darwin
 
 archives:
   - id: default
     ids:
       - reprise
+      - reprise-darwin
     formats: [tar.gz]
     # Windows ships a .zip instead of tar.gz (parity with the Go repos); every
     # other OS keeps tar.gz. The cask only references the macOS/Linux tar.gz.

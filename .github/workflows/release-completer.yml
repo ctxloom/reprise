@@ -3,8 +3,14 @@ name: Release Completer
 # On a v* tag (pushed by auto-release.yml, or dispatched manually), build the
 # cross-platform binaries, cut the GitHub Release, and publish the Homebrew cask
 # to ctxloom/homebrew-tap. reprise is a Rust crate, so GoReleaser uses its `rust`
-# builder (cargo-zigbuild + zig) instead of the Go toolchain — the tree-sitter
-# grammars' C is compiled by zig cc for every target.
+# builder instead of the Go toolchain.
+#
+# Runs on macOS, for every target: the apple-darwin targets must link natively
+# against the macOS SDK (zig has none), and GoReleaser OSS cannot merge builds
+# made on separate runners (split/merge and the prebuilt builder are Pro-only).
+# On this one host, native cargo builds darwin and cargo-zigbuild + zig
+# cross-compiles Linux (musl) and Windows (-gnu) — see .goreleaser.yaml builds.
+# release-dryrun.yml runs the same job shape on PRs.
 
 on:
   push:
@@ -22,7 +28,8 @@ permissions:
 jobs:
   release:
     name: Release
-    runs-on: ubuntu-latest
+    # macOS: the darwin targets build natively here (see the header).
+    runs-on: macos-latest
 
     steps:
       - name: Checkout code
