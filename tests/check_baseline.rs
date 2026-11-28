@@ -399,6 +399,102 @@ fn consolidating_a_dup_group_into_one_helper_does_not_fire_inconsistent_update()
     assert!(!report.failed(), "{:#?}", report.findings);
 }
 
+/// One file holding a committed 3-member family followed by an unrelated fn.
+fn single_file_family_repo() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let src = format!(
+        "{}{}{}{}",
+        family_member(0),
+        family_member(1),
+        family_member(2),
+        UNRELATED
+    );
+    fs::write(root.join("dup.rs"), &src).unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "baseline"]);
+    dir
+}
+
+/// Regression (false positive, explicit-muster): DELETING one copy of a
+/// duplicate group and leaving the others byte-identical is the remedy the
+/// check recommends, not an incomplete edit. The deleted member is unmapped;
+/// it used to count as "touched" (its file has a hunk), and the deletion's
+/// adjacency range also touched the sibling that shifted up into its place,
+/// so the survivors split touched/untouched and inconsistent-update fired.
+#[test]
+fn deleting_one_dup_member_in_file_does_not_fire_inconsistent_update() {
+    let dir = single_file_family_repo();
+    let root = dir.path();
+    // Delete the MIDDLE member: the sibling below it abuts the deletion point.
+    let src = format!("{}{}{}", family_member(0), family_member(2), UNRELATED);
+    fs::write(root.join("dup.rs"), &src).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.kind == "inconsistent-update"),
+        "deleting one copy must not fire inconsistent-update: {:#?}",
+        report.findings
+    );
+    assert!(!report.failed(), "{:#?}", report.findings);
+}
+
+/// Same, with each member in its own file and the deletion being a whole file.
+#[test]
+fn deleting_one_dup_member_file_does_not_fire_inconsistent_update() {
+    let dir = git_repo_with_family();
+    let root = dir.path();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "init"]);
+    fs::remove_file(root.join("m1.rs")).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.kind == "inconsistent-update"),
+        "deleting one copy's file must not fire inconsistent-update: {:#?}",
+        report.findings
+    );
+    assert!(!report.failed(), "{:#?}", report.findings);
+}
+
+/// A deletion does not launder a real incomplete edit: delete one member AND
+/// edit another so it diverges — the edited survivor vs its untouched sibling
+/// is still a one-sided change, and must fire naming only live members.
+#[test]
+fn deleting_one_member_and_editing_another_still_fires_inconsistent_update() {
+    let dir = single_file_family_repo();
+    let root = dir.path();
+    // m0 uses lit2 = 90*5 = 450.
+    let edited0 = family_member(0).replace("> 450", "> 999");
+    assert_ne!(edited0, family_member(0), "edit did not apply");
+    let src = format!("{}{}{}", edited0, family_member(2), UNRELATED);
+    fs::write(root.join("dup.rs"), &src).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    let iu: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == "inconsistent-update")
+        .collect();
+    assert_eq!(iu.len(), 1, "{:#?}", report.findings);
+    let f = iu[0];
+    assert!(f.fails);
+    assert!(report.failed());
+    let touched: Vec<&str> = f.touched.iter().map(|m| m.name.as_str()).collect();
+    let untouched: Vec<&str> = f.untouched.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(touched, ["process_batch_0"], "{f:#?}");
+    assert_eq!(untouched, ["process_batch_2"], "{f:#?}");
+}
+
 #[test]
 fn baselined_untouched_findings_are_exempt() {
     let repo = git_repo_with_family();
@@ -846,6 +942,123 @@ fn accept_drift_pragma_demotes_iu_to_info() {
         "unmarked member must still gate: {:#?}",
         report.findings
     );
+}
+
+// ---------- D41 widening: accept-drift waives the DUPLICATION gates
+// (`new` / `worsened`), not only inconsistent-update ----------
+
+/// `family_member` starts with a newline, and a blank line ends the upward
+/// pragma scan by design — so the marker must sit directly above the `fn`.
+fn with_pragma(src: &str, pragma: &str) -> String {
+    src.replacen('\n', &format!("\n// {pragma}\n"), 1)
+}
+
+/// Deliberate duplication is introduced TOGETHER WITH its exemption, so the
+/// pragma exists only in the new code and never at the base ref. `check` reads
+/// the index, so the marker in the prospective commit is what counts.
+#[test]
+fn accept_drift_in_the_same_change_demotes_new_group_to_info() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::write(root.join("seed.rs"), UNRELATED).unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "baseline"]);
+
+    // A group wholly absent from the base ref, every copy marked.
+    for n in 0..2 {
+        let text = with_pragma(&family_member(n), "reprise:accept-drift");
+        fs::write(root.join(format!("n{n}.rs")), text).unwrap();
+    }
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    let new: Vec<_> = report.findings.iter().filter(|f| f.kind == "new").collect();
+    assert_eq!(
+        new.len(),
+        1,
+        "the duplication still REPORTS: {:#?}",
+        report.findings
+    );
+    assert!(!new[0].fails, "accept-drift demotes a new group to info");
+    assert!(!report.failed());
+
+    // Control: the same duplication unmarked gates as before.
+    for n in 0..2 {
+        fs::write(root.join(format!("n{n}.rs")), family_member(n)).unwrap();
+    }
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    assert!(
+        report.failed(),
+        "unmarked new duplication must still gate: {:#?}",
+        report.findings
+    );
+}
+
+/// A copy added to a group that ALREADY exists at base is `worsened`. Marking
+/// only the added (touched) copy waives the gate: the pre-existing untouched
+/// members need no edit — the same `touched_accepts` rule IU uses.
+#[test]
+fn accept_drift_on_the_added_copy_demotes_worsened_to_info() {
+    let repo = git_repo_with_family();
+    let root = repo.path();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "baseline"]);
+
+    let marked = with_pragma(&family_member(3), "reprise:accept-drift");
+    fs::write(root.join("m3.rs"), &marked).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    let worsened: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == "worsened")
+        .collect();
+    assert_eq!(
+        worsened.len(),
+        1,
+        "the added copy still REPORTS: {:#?}",
+        report.findings
+    );
+    assert!(
+        !worsened[0].fails,
+        "accept-drift on the touched member demotes worsened to info"
+    );
+    assert!(!report.failed());
+
+    // Control: the same added copy unmarked gates.
+    fs::write(root.join("m3.rs"), family_member(3)).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    assert!(
+        report.failed(),
+        "unmarked added copy must still gate: {:#?}",
+        report.findings
+    );
+}
+
+/// The contrast with `reprise:ignore`, also introduced in the same change: it
+/// removes the unit from the corpus outright, so the group never forms and
+/// NOTHING is reported — where accept-drift keeps the finding visible as info.
+#[test]
+fn ignore_in_the_same_change_suppresses_the_finding_entirely() {
+    let repo = git_repo_with_family();
+    let root = repo.path();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "baseline"]);
+
+    let marked = with_pragma(&family_member(3), "reprise:ignore");
+    fs::write(root.join("m3.rs"), &marked).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    assert!(
+        report.findings.is_empty(),
+        "ignore removes the unit, so no finding at all: {:#?}",
+        report.findings
+    );
+    assert!(!report.failed());
 }
 
 // ---- git-env-scrub: hook-injected GIT_INDEX_FILE must not leak into

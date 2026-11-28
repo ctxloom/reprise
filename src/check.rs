@@ -26,23 +26,41 @@ pub struct DiffMap {
     hunks: HashMap<String, Vec<(u32, u32)>>,
     /// Files the diff deletes: their baseline members count as touched.
     deleted: HashSet<String>,
+    /// Root-relative file → new-side ranges of hunks that ADD lines (exact,
+    /// no deletion adjacency).
+    edits: HashMap<String, Vec<(u32, u32)>>,
+    /// Root-relative file → OLD-side (base) line ranges every hunk removes.
+    removals: HashMap<String, Vec<(u32, u32)>>,
 }
 
 fn spans_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
     a.0 <= b.1 && b.0 <= a.1
 }
 
+/// Does any of `file`'s ranges in `ranges` overlap `span`?
+fn any_overlap(ranges: &HashMap<String, Vec<(u32, u32)>>, file: &str, span: (u32, u32)) -> bool {
+    ranges
+        .get(file)
+        .is_some_and(|rs| rs.iter().any(|&r| spans_overlap(r, span)))
+}
+
 impl DiffMap {
     pub fn touches(&self, file: &str, span: (u32, u32)) -> bool {
-        self.deleted.contains(file)
-            || self
-                .hunks
-                .get(file)
-                .is_some_and(|ranges| ranges.iter().any(|&r| spans_overlap(r, span)))
+        self.deleted.contains(file) || any_overlap(&self.hunks, file, span)
     }
 
     pub fn file_touched(&self, file: &str) -> bool {
         self.deleted.contains(file) || self.hunks.contains_key(file)
+    }
+
+    /// Did the diff edit the live unit at new-side `span`, or delete lines of
+    /// its base-side `base_span`? Unlike [`touches`](Self::touches), a pure
+    /// deletion is judged on the base side, so deleting a neighbouring unit
+    /// does not touch the unit that abuts the deletion point.
+    fn touches_member(&self, file: &str, span: (u32, u32), base_span: (u32, u32)) -> bool {
+        self.deleted.contains(file)
+            || any_overlap(&self.edits, file, span)
+            || any_overlap(&self.removals, file, base_span)
     }
 }
 
@@ -120,23 +138,32 @@ fn parse_diff(text: &str) -> DiffMap {
         if let Some(rest) = line.strip_prefix("@@ ") {
             in_header = false;
             let Some(file) = &current else { continue };
-            let Some(plus) = rest.split_whitespace().find(|w| w.starts_with('+')) else {
+            let side = |sign: char| {
+                let w = rest.split_whitespace().find(|w| w.starts_with(sign))?;
+                let nums = &w[1..];
+                match nums.split_once(',') {
+                    Some((s, c)) => s.parse::<u32>().ok().zip(c.parse::<u32>().ok()),
+                    None => nums.parse::<u32>().ok().map(|s| (s, 1)),
+                }
+            };
+            let Some((start, count)) = side('+') else {
                 continue;
             };
-            let nums = &plus[1..];
-            let parsed = match nums.split_once(',') {
-                Some((s, c)) => s.parse::<u32>().ok().zip(c.parse::<u32>().ok()),
-                None => nums.parse::<u32>().ok().map(|s| (s, 1)),
-            };
-            let Some((start, count)) = parsed else {
-                continue;
-            };
-            let range = if count == 0 {
+            let new = (count > 0).then(|| (start, start + count - 1));
+            if let Some((ostart, ocount)) = side('-').filter(|&(_, c)| c > 0) {
+                map.removals
+                    .entry(file.clone())
+                    .or_default()
+                    .push((ostart, ostart + ocount - 1));
+            }
+            let range = match new {
+                Some(r) => {
+                    map.edits.entry(file.clone()).or_default().push(r);
+                    r
+                }
                 // Pure deletion: the removal point sits between new-side
                 // lines `start` and `start+1` — both are adjacent to it.
-                (start.max(1), start + 1)
-            } else {
-                (start, start + count - 1)
+                None => (start.max(1), start + 1),
             };
             map.hunks.entry(file.clone()).or_default().push(range);
         }
@@ -262,6 +289,21 @@ fn select_unit<'a>(
     us.iter().copied().find(|u| {
         spans_overlap(u.line_span, bm.line_span) && (!fp_guarded || u.fingerprint == fingerprint)
     })
+}
+
+/// A CURRENT-report group member -> the unit it lives in. Unit-tier members
+/// carry their unit's own span, so an exact span match settles it; region
+/// members are line RUNS inside a unit, so fall back to the tightest unit that
+/// encloses the run. A run spanning more than one unit maps to none, and an
+/// unmapped member is never treated as accepted.
+fn unit_for_member<'a>(us: &[&'a UnitSummary], m: &Member) -> Option<&'a UnitSummary> {
+    if let Some(u) = us.iter().copied().find(|u| u.line_span == m.line_span) {
+        return Some(u);
+    }
+    us.iter()
+        .copied()
+        .filter(|u| u.line_span.0 <= m.line_span.0 && m.line_span.1 <= u.line_span.1)
+        .min_by_key(|u| u.line_span.1 - u.line_span.0)
 }
 
 /// Version legs that MUST bust the base-state snapshot when they move — the
@@ -471,17 +513,40 @@ pub fn run(
                 // fallback (select_unit; tacky-muck).
                 let unit = units_by_file
                     .get(&bm.file)
-                    .and_then(|us| select_unit(us, bm, &e.fingerprint, fp_guarded));
+                    .and_then(|us| select_unit(us, bm, &e.fingerprint, fp_guarded))
+                    // A span-fallback map onto a unit that is ITSELF a sibling
+                    // member (by name) is not this member: with the member
+                    // deleted, an identical sibling shifts into its old lines.
+                    .filter(|u| {
+                        u.name == bm.name
+                            || !e.members.iter().any(|o| {
+                                o.file == bm.file
+                                    && !o.name.is_empty()
+                                    && o.name != "<anon>"
+                                    && o.name == u.name
+                            })
+                    });
                 let (is_touched, line_span) = if region {
                     // Regions: span-precise — the diff must intersect the run
                     // itself, not merely the enclosing unit (D39).
                     (diff.touches(&bm.file, bm.line_span), bm.line_span)
                 } else {
                     match unit {
-                        Some(u) => (diff.touches(&bm.file, u.line_span), u.line_span),
-                        // Unmapped member: touched iff its file was (deleted or
-                        // rewritten past recognition — both are edits).
-                        None => (diff.file_touched(&bm.file), bm.line_span),
+                        // Judge a deletion on the BASE side: deleting the
+                        // neighbouring member does not touch the sibling that
+                        // abuts the deletion point.
+                        Some(u) => (
+                            diff.touches_member(&bm.file, u.line_span, bm.line_span),
+                            u.line_span,
+                        ),
+                        // Unmapped: nothing live is identifiably this member —
+                        // it was deleted (or rewritten past recognition, i.e.
+                        // replaced by a different unit). Either way it has
+                        // LEFT the group: removing a copy is the dedup this
+                        // check recommends, not a one-sided edit of the group
+                        // (explicit-muster). It is neither touched nor
+                        // untouched; the live members alone decide.
+                        None => continue,
                     }
                 };
                 let member = Member {
@@ -547,12 +612,26 @@ pub fn run(
         if g.tier == Tier::ExactRegion && g.token_count < cfg.report.micro_region_tokens {
             continue;
         }
-        let touched: Vec<Member> = g
+        let touched_raw: Vec<&Member> = g
             .members
             .iter()
             .filter(|m| diff.touches(&rel(&m.file), m.line_span))
-            .map(&rel_member)
             .collect();
+        let touched: Vec<Member> = touched_raw.iter().copied().map(&rel_member).collect();
+        // `reprise:accept-drift` on every TOUCHED member is the reviewed,
+        // source-located record that this duplication is deliberate, and it
+        // waives the DUPLICATION gates (`new` / `worsened`) exactly as it
+        // waives inconsistent-update. The finding still reports as info and the
+        // unit stays covered by every tier -- that is the whole difference from
+        // `reprise:ignore`, which drops the unit from the corpus and with it
+        // any chance of ever noticing the copies diverge.
+        let touched_accepts = !touched_raw.is_empty()
+            && touched_raw.iter().all(|m| {
+                units_by_file
+                    .get(&rel(&m.file))
+                    .and_then(|us| unit_for_member(us, m))
+                    .is_some_and(|u| u.accept_drift)
+            });
         // Baseline identity: fingerprint key + at least one member overlap
         // (guards against key collisions between disjoint groups).
         let entry = by_fp.get(g.fingerprint.as_str()).and_then(|es| {
@@ -570,7 +649,7 @@ pub fn run(
             if !touched.is_empty() {
                 findings.push(CheckFinding {
                     kind: "new".into(),
-                    fails: fails(g.tier),
+                    fails: fails(g.tier) && !touched_accepts,
                     group: rel_group(g),
                     touched,
                     untouched: Vec::new(),
@@ -611,7 +690,7 @@ pub fn run(
             }
             findings.push(CheckFinding {
                 kind: "worsened".into(),
-                fails: fails(g.tier),
+                fails: fails(g.tier) && !touched_accepts,
                 group: rel_group(g),
                 touched,
                 untouched: Vec::new(),
@@ -790,6 +869,15 @@ deleted file mode 100644
         assert!(!map.touches("src/a.rs", (42, 45)));
         assert!(map.touches("src/dead.rs", (3, 7)));
         assert!(!map.file_touched("src/other.rs"));
+        // touches_member judges a pure deletion on the BASE side: the unit
+        // abutting the deletion point (new 41.., base 31..) is not touched;
+        // a unit whose base lines were removed is.
+        assert!(!map.touches_member("src/a.rs", (41, 45), (31, 35)));
+        assert!(map.touches_member("src/a.rs", (38, 40), (28, 30)));
+        // Added lines touch by their new-side range.
+        assert!(map.touches_member("src/a.rs", (14, 20), (100, 101)));
+        assert!(!map.touches_member("src/a.rs", (15, 20), (100, 101)));
+        assert!(map.touches_member("src/dead.rs", (3, 7), (3, 7)));
     }
 
     // ---- bold-yelp: base-state key folds the version legs ----

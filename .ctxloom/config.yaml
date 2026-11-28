@@ -1,0 +1,56 @@
+agents:
+  developer:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: claude-sonnet-5-5
+    profiles:
+      - default
+    runtime: host
+  distiller:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: haiku
+    profiles:
+      - domain
+    runtime: host
+  finder:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: haiku
+    profiles:
+      - finder
+    runtime: host
+  orchestrator:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: opus
+    profiles:
+      - orchestrator
+      - captain
+    runtime: host
+  reviewer-rust:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: opus
+    profiles:
+      - reviewer-rust
+    runtime: host
+  triage:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: haiku
+    profiles:
+      - domain
+    runtime: host
+config:
+  premised: on-demand
+default_agent: orchestrator
+output:
+  dir: ctxloom/
+schema_version: 9

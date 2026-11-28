@@ -1,0 +1,6 @@
+description: "Rust code reviewer for reprise: personal review standards, every general review lens, and the project's architecture vocabulary."
+parents:
+  - ctxloom+git://github.com/benjaminabbitt/ctxloom-personal//bundles/rust-development@branch:main#profiles/rust-code-reviewer
+  - ctxloom+git://github.com/ctxloom/ctxloom-default//bundles/code-review-base@branch:main#profiles/cr-thorough
+bundles:
+  - ctxloom+local:project#fragments/reprise-architecture

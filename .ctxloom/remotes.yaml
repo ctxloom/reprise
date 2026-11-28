@@ -1,0 +1,6 @@
+remotes:
+  ctxloom-default:
+    url: https://github.com/ctxloom/ctxloom-default
+  personal:
+    url: https://github.com/benjaminabbitt/ctxloom-personal
+schema_version: 1

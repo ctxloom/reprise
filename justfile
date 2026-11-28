@@ -28,11 +28,28 @@ set-version version:
     sed -i -E '0,/^version = "[^"]*"$/ s//version = "{{version}}"/' Cargo.toml
     @echo 'VERSION + Cargo.toml set to {{version}}. Run `just build` to refresh Cargo.lock, then commit.'
 
-# Validate the full release build locally without publishing: cross-compiles
-# every target via cargo-zigbuild + zig (both must be installed) and assembles
-# the archives + cask exactly as a tag would, minus the upload. Catches config
-# or cross-compile breakage before a release.
+# Validate .goreleaser.yaml only (no build).
+release-check:
+    goreleaser check
+
+# Validate the release build locally without publishing: builds the targets and
+# assembles the archives + cask exactly as a tag would, minus the upload.
+# Catches config or cross-compile breakage before a release. Needs
+# cargo-zigbuild + zig for the Linux/Windows targets.
+#
+# The two apple-darwin targets link natively against the macOS SDK, which zig
+# lacks, so they only build on a macOS host. On any other host this recipe sets
+# REPRISE_SKIP_DARWIN, which skips .goreleaser.yaml's `reprise-darwin` build
+# (and with it the macOS archives and the cask's macOS entries) instead of
+# failing; it says so before it starts. On macOS it builds all five targets,
+# like release-dryrun.yml. CI never sets the variable.
 release-snapshot:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(uname -s)" != Darwin ]; then
+        echo "release-snapshot: not on macOS, skipping the apple-darwin targets (REPRISE_SKIP_DARWIN=1)" >&2
+        export REPRISE_SKIP_DARWIN=1
+    fi
     goreleaser release --snapshot --clean --skip=publish
 
 test:

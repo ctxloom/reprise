@@ -2,15 +2,17 @@ use anyhow::bail;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-// jemalloc is the global allocator on every target EXCEPT Windows — ONE allocator on
-// every platform that can build it, so the dev/CI build and the shipped binary share an
+// INVARIANT: jemalloc is the global allocator wherever it builds AND has been
+// measured; Windows and macOS use the system allocator. ONE allocator on every
+// platform that can build it, so the dev/CI build and the shipped binary share an
 // allocator. That uniformity is the point: a per-target allocator gate means the memory
 // profile every budget is reasoned from belongs to a build no user runs.
 //
 // Two independent, separately-measured reasons to want jemalloc at all:
 //
 //  1. musl: the default musl allocator is ~16x slower than glibc under the
-//     rayon-parallel scan (77s vs 4.7s on the 500k perf corpus).
+//     rayon-parallel scan (77s vs 4.7s on the 500k perf corpus). Linux ships
+//     musl-static (D42), so musl MUST keep jemalloc.
 //
 //  2. glibc: glibc malloc cannot give back the trees the memory gate frees. Extraction
 //     packs ~12.7 GB of `NormNode` (64 B each) into rayon's per-thread arenas as
@@ -30,9 +32,16 @@ use std::path::PathBuf;
 // Windows is excluded, not by choice: tikv-jemalloc-sys fails to build for
 // x86_64-pc-windows-gnu (reprise's shipped Windows target) — confirmed by attempting
 // it — mirroring long-unresolved upstream Windows gaps in jemalloc itself. Windows
-// keeps the system allocator. A Windows memory figure is therefore NOT comparable to
-// any other target's.
-#[cfg(not(target_os = "windows"))]
+// keeps the system allocator.
+//
+// macOS is excluded, not by choice: tikv-jemalloc-sys does not cross-compile for
+// either apple-darwin target under cargo-zigbuild (the darwin release toolchain
+// when this was decided; darwin now builds natively on a macOS runner, where
+// jemalloc is untried) — its configure step fails on a missing `sys/syscall.h`. macOS keeps the system
+// allocator, which is UNMEASURED on reprise's workload (a follow-up measures it).
+//
+// A Windows or macOS memory figure is therefore NOT comparable to a jemalloc target's.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -127,6 +136,12 @@ enum Command {
         #[arg(long)]
         layers: bool,
     },
+    /// Print this binary's name and version.
+    Version {
+        /// Output format: terminal | json.
+        #[arg(long, default_value = "terminal")]
+        format: String,
+    },
 }
 
 /// Exit-code epilogue for `check` help (spec §8 / DECISIONS.md D20f, D33).
@@ -147,6 +162,30 @@ fn emit(text: &str, broken_pipe_code: i32) -> anyhow::Result<()> {
             std::process::exit(broken_pipe_code)
         }
         result => Ok(result?),
+    }
+}
+
+/// The ctxloom family's companion-version contract: every binary in the family
+/// answers `<binary> version --format json` with exactly {"name","version"} and
+/// NOTHING else on stdout, because ctxloom inventories its companions at boot by
+/// parsing that stream as one JSON document — a banner or a log line breaks the
+/// probe. `terminal` reproduces clap's own `--version` rendering (`{name}
+/// {version}`) so the two renderings can never disagree, and both read the single
+/// source of truth for the value, CARGO_PKG_VERSION.
+fn render_version(format: &str) -> anyhow::Result<String> {
+    #[derive(serde::Serialize)]
+    struct Info<'a> {
+        name: &'a str,
+        version: &'a str,
+    }
+    let info = Info {
+        name: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    match format {
+        "terminal" => Ok(format!("{} {}\n", info.name, info.version)),
+        "json" => Ok(format!("{}\n", serde_json::to_string(&info)?)),
+        other => bail!("unknown format `{other}` (expected: terminal, json)"),
     }
 }
 
@@ -340,6 +379,11 @@ fn run() -> anyhow::Result<i32> {
                 "json" => emit(&format!("{}\n", serde_json::to_string_pretty(&report)?), 0)?,
                 other => bail!("unknown format `{other}` (expected: terminal, json)"),
             }
+            Ok(0)
+        }
+        Command::Version { format } => {
+            // `version` is always clean, so a broken pipe exits 0 too.
+            emit(&render_version(&format)?, 0)?;
             Ok(0)
         }
     }

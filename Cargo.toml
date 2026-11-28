@@ -64,11 +64,12 @@ tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 
-# The global allocator, on every target EXCEPT Windows — see src/main.rs for the full
-# reasoning. ONE allocator everywhere it builds, so dev/CI and the shipped binary share
-# a memory profile. Two independent, separately-measured reasons:
+# The global allocator. INVARIANT: jemalloc wherever it builds AND has been measured;
+# Windows and macOS use the system allocator. See src/main.rs for the full reasoning.
+# ONE allocator everywhere it builds, so dev/CI and the shipped binary share a memory
+# profile. Two independent, separately-measured reasons:
 #  1. musl: musl's default allocator is ~16x slower than glibc under reprise's
-#     rayon-parallel scan.
+#     rayon-parallel scan. (D42: Linux ships musl-static, so musl MUST keep jemalloc.)
 #  2. glibc: glibc malloc cannot give back the millions of small `NormNode` chunks the
 #     memory gate frees mid-scan, so a later demand for large contiguous Vecs is served
 #     by fresh mmap instead of the freed space — both resident at once.
@@ -80,7 +81,13 @@ xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 # jemalloc itself (MSVC is explicitly unsupported upstream; -gnu has an open,
 # unmerged fix attempt). This is a hard build failure, not a judgment call; Windows
 # keeps the system allocator.
-[target.'cfg(not(target_os = "windows"))'.dependencies]
+# macOS is excluded, not by choice: tikv-jemalloc-sys does not cross-compile for
+# either apple-darwin target under cargo-zigbuild (the darwin release toolchain
+# when this was decided; darwin now builds natively on a macOS runner, where
+# jemalloc is untried) — its configure step fails on a missing `sys/syscall.h`. macOS keeps the system allocator,
+# which is UNMEASURED on reprise's workload (a follow-up measures it); until then a
+# macOS memory figure is not comparable to a jemalloc target's.
+[target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]
 tikv-jemallocator = "0.7"
 
 # Opt-in instrumentation, OFF by default and never in a shipped build. Compiles the
