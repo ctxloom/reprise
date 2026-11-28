@@ -1,12 +1,5 @@
 {
   "mcpServers": {
-    "ctxloom": {
-      "args": [
-        "mcp",
-        "serve"
-      ],
-      "command": "/home/babbitt/go/bin/ctxloom"
-    },
     "sequential-thinking": {
       "args": [
         "-y",

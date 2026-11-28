@@ -1,75 +1,56 @@
 agents:
-  coordinator:
-    llm: claude-design
-    profiles:
-      - default
-    runtime: host
-  cr-correctness:
-    llm: claude-code
-    profiles:
-      - cr-correctness
-    runtime: host
-  cr-maintainability:
-    llm: claude-code
-    profiles:
-      - cr-maintainability
-    runtime: host
-  cr-performance:
-    llm: claude-code
-    profiles:
-      - cr-performance
-    runtime: host
-  cr-structural:
-    llm: claude-code
-    profiles:
-      - cr-structural
-    runtime: host
-  cr-testing:
-    llm: claude-code
-    profiles:
-      - cr-testing
-    runtime: host
-  default:
-    llm: claude-code
-    profiles:
-      - default
-    runtime: host
   developer:
-    llm: claude-code
+    engine: claude-code
+    engines:
+      claude-code:
+        model: claude-sonnet-5-5
     profiles:
-      - developer
-    runtime: container-rootless
+      - default
+    runtime: host
   distiller:
-    llm: claude-fast
+    engine: claude-code
+    engines:
+      claude-code:
+        model: haiku
     profiles:
-      - distiller
+      - domain
     runtime: host
   finder:
-    llm: claude-fast
+    engine: claude-code
+    engines:
+      claude-code:
+        model: haiku
     profiles:
-      - reader
+      - finder
+    runtime: host
+  orchestrator:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: opus
+    profiles:
+      - orchestrator
+      - captain
+    runtime: host
+  reviewer-rust:
+    engine: claude-code
+    engines:
+      claude-code:
+        model: opus
+    profiles:
+      - reviewer-rust
     runtime: host
   triage:
-    llm: claude-code
+    engine: claude-code
+    engines:
+      claude-code:
+        model: haiku
     profiles:
-      - triage
+      - domain
     runtime: host
 config:
-  use_distilled: true
-default_agent: coordinator
-dirty_tree_handler: commit
-llm:
-  configs:
-    claude-code:
-      model: claude-opus-4-8
-      type: claude-code
-    claude-design:
-      model: claude-fable-5
-      type: claude-code
-    claude-fast:
-      model: claude-haiku-4-5-20251001
-      type: claude-code
-  defaults:
-    fast: claude-fast
-    primary: claude-code
-schema_version: 7
+  premised: on-demand
+default_agent: orchestrator
+output:
+  dir: ctxloom/
+schema_version: 9
