@@ -11,7 +11,8 @@
 //! The DROP fixtures each reproduce the false positive with the gate switched off
 //! (`the_rule_can_be_switched_off`).
 
-use reprise::config::Config;
+use reprise::config::{Config, LiteralTableRepeats};
+use reprise::report::Prominence;
 use reprise::report::ScanReport;
 use std::fs;
 use tempfile::TempDir;
@@ -151,7 +152,7 @@ fn suppressed_internal_repeats_are_counted_in_stats() {
 fn the_rule_can_be_switched_off() {
     let mut cfg = Config::default();
     cfg.thresholds.repeat_min_template_tokens = 0;
-    cfg.report.drop_literal_table_repeats = false;
+    cfg.report.literal_table_repeats = LiteralTableRepeats::Report;
     for (ext, src) in [
         ("rs", ZIP_HEADER),
         ("rs", FIXTURE_WRITES),
@@ -159,4 +160,71 @@ fn the_rule_can_be_switched_off() {
     ] {
         assert_eq!(internal_repeats(&scan(ext, src, &cfg)), 1, "{src}");
     }
+}
+
+/// The internal-repeat findings' prominences, in report order.
+fn repeat_prominences(r: &ScanReport) -> Vec<Prominence> {
+    r.groups
+        .iter()
+        .chain(r.test_groups.iter())
+        .filter(|g| g.tier.to_string() == "internal-repeat")
+        .map(|g| g.prominence)
+        .collect()
+}
+
+/// `literal_table_repeats` (D73): "drop" (default) removes a literal table, "report" keeps it
+/// as a substantial finding, "micro" keeps it at `Prominence::Micro` — reported, ranked last,
+/// never gating `check`. Every mode counts it in `stats.internal_repeats_literal_table`.
+#[test]
+fn literal_table_mode_drops_reports_or_demotes() {
+    for (mode, want) in [
+        (LiteralTableRepeats::Drop, vec![]),
+        (LiteralTableRepeats::Report, vec![Prominence::Substantial]),
+        (LiteralTableRepeats::Micro, vec![Prominence::Micro]),
+    ] {
+        let mut cfg = Config::default();
+        cfg.thresholds.repeat_min_template_tokens = 0;
+        cfg.report.literal_table_repeats = mode;
+        let r = scan("rs", ZIP_HEADER, &cfg);
+        assert_eq!(repeat_prominences(&r), want, "{mode:?}");
+        assert_eq!(r.stats.internal_repeats_literal_table, 1, "{mode:?}");
+    }
+}
+
+/// A rerollable run that is NOT a literal table is substantial in every mode.
+#[test]
+fn literal_table_mode_leaves_other_repeats_alone() {
+    for mode in [
+        LiteralTableRepeats::Drop,
+        LiteralTableRepeats::Report,
+        LiteralTableRepeats::Micro,
+    ] {
+        let mut cfg = Config::default();
+        cfg.report.literal_table_repeats = mode;
+        let r = scan("rs", CPU_FEATURES, &cfg);
+        assert_eq!(
+            repeat_prominences(&r),
+            vec![Prominence::Substantial],
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn literal_table_mode_parses_from_toml_and_rejects_booleans() {
+    let parse = |t: &str| toml::from_str::<Config>(t);
+    for (text, want) in [
+        ("drop", LiteralTableRepeats::Drop),
+        ("report", LiteralTableRepeats::Report),
+        ("micro", LiteralTableRepeats::Micro),
+    ] {
+        let cfg = parse(&format!("[report]\nliteral_table_repeats = \"{text}\"\n")).unwrap();
+        assert_eq!(cfg.report.literal_table_repeats, want);
+    }
+    assert_eq!(
+        Config::default().report.literal_table_repeats,
+        LiteralTableRepeats::Drop
+    );
+    assert!(parse("[report]\nliteral_table_repeats = true\n").is_err());
+    assert!(parse("[report]\nliteral_table_repeats = \"keep\"\n").is_err());
 }

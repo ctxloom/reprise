@@ -541,12 +541,25 @@ pub struct ReportCfg {
     /// (recommended); "line" omits it so GitHub falls back to
     /// `primaryLocationLineHash` (the churn-on-every-edit default).
     pub sarif_fingerprint: String,
-    /// Drop an `internal-repeat` finding that is a LITERAL TABLE: one statement per rep
-    /// (`period == 1`) whose reps differ only in literal values (`litdom::LiteralDominance::
+    /// What to do with an `internal-repeat` finding that is a LITERAL TABLE: one statement per
+    /// rep (`period == 1`) whose reps differ only in literal values (`litdom::LiteralDominance::
     /// literal_only`) — `out.extend(N.to_le_bytes())` x6, `project.write(path, text)` x3.
-    /// Multi-statement literal-only runs (an unrolled loop) are kept. Counted in
-    /// `stats.internal_repeats_literal_table` (D73).
-    pub drop_literal_table_repeats: bool,
+    /// Multi-statement literal-only runs (an unrolled loop) are never literal tables. Counted
+    /// in `stats.internal_repeats_literal_table` in every mode (D73).
+    pub literal_table_repeats: LiteralTableRepeats,
+}
+
+/// `[report] literal_table_repeats` (D73): the fate of a literal-table `internal-repeat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiteralTableRepeats {
+    /// Not reported.
+    #[default]
+    Drop,
+    /// Reported as a substantial finding, like any other internal repeat.
+    Report,
+    /// Reported at `Prominence::Micro`: ranked last, never gating `check`, SARIF `note`.
+    Micro,
 }
 
 impl Default for ReportCfg {
@@ -558,7 +571,7 @@ impl Default for ReportCfg {
             micro_near_replicas: 3,
             fail_on: "exact-normalized".into(),
             sarif_fingerprint: "structural".into(),
-            drop_literal_table_repeats: true,
+            literal_table_repeats: LiteralTableRepeats::Drop,
         }
     }
 }

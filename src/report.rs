@@ -121,7 +121,8 @@ pub enum Prominence {
     #[default]
     Substantial,
     /// Reported, but too small to weigh: an `exact-region` below `report.micro_region_tokens`,
-    /// or an unreplicated `near-normalized` group below `report.micro_near_tokens`.
+    /// an unreplicated `near-normalized` group below `report.micro_near_tokens`, or a
+    /// literal-table `internal-repeat` under `report.literal_table_repeats = "micro"`.
     Micro,
 }
 
@@ -175,7 +176,8 @@ pub struct Stats {
     pub sequence_regions_found: usize,
     /// `internal-repeat` findings dropped by `thresholds.repeat_min_template_tokens`.
     pub internal_repeats_below_rep_floor: usize,
-    /// `internal-repeat` findings dropped as literal tables (`report.drop_literal_table_repeats`).
+    /// `internal-repeat` findings that are literal tables, whatever `report.literal_table_repeats`
+    /// then did with them (dropped by default; D73).
     pub internal_repeats_literal_table: usize,
     pub sequence_regions_subsumed: usize,
     /// Inline variants that entered the index (≤1 per unit, spec §12 cap).

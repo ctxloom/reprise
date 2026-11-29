@@ -2226,12 +2226,16 @@ yield, and bench-mutations has no planted internal-repeat case — the bag-layer
 **Decision.** At report assembly (after the cache; the fold, which canonicalizes unrolled loops
 for t3-unroll, is untouched) drop a finding when
 `template_tokens < [thresholds] repeat_min_template_tokens` (15), or when
-`[report] drop_literal_table_repeats` and the run is one statement per rep whose reps differ only
-in literal values (`litdom::LiteralDominance::literal_only`). The literal-table clause is limited to
+the run is one statement per rep whose reps differ only in literal values
+(`litdom::LiteralDominance::literal_only`) and `[report] literal_table_repeats = "drop"` (the
+default; `"report"` keeps the literal table as a substantial finding, `"micro"` keeps it at
+`Prominence::Micro`). The literal-table clause is limited to
 `period == 1` because the tier's canonical true positive — an unrolled loop body — is literal-only
 too (`state[0]`/`[1]`/`[2]`); "require non-literal variance" alone loses it. Kept and bucketed
-literals are compared together, since `MaskedAll` equates them. Both drops are counted
-(`stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`). The cached
+literals are compared together, since `MaskedAll` equates them. Both are counted
+(`stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`; the latter in
+every `literal_table_repeats` mode). The mode is an enum, not a boolean, so that keeping a literal
+table at micro weight is expressible. The cached
 `InternalRepeat` gains `period` and `dominance`, hence `EXTRACTION_VERSION` 10 — not 7: the
 measurement prototype of this change had already written caches at 7, 8 and 9 into both labelled
 corpora, and a scan at 7 read those entries (85 of 96 self-scan files hit).

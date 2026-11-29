@@ -1217,9 +1217,14 @@ pub fn scan_source(
             stats.internal_repeats_below_rep_floor += 1;
             continue;
         }
-        if config.report.drop_literal_table_repeats && r.period == 1 && r.dominance.literal_only() {
+        let mut prominence = report::Prominence::Substantial;
+        if r.period == 1 && r.dominance.literal_only() {
             stats.internal_repeats_literal_table += 1;
-            continue;
+            match config.report.literal_table_repeats {
+                config::LiteralTableRepeats::Drop => continue,
+                config::LiteralTableRepeats::Report => {}
+                config::LiteralTableRepeats::Micro => prominence = report::Prominence::Micro,
+            }
         }
         // Spec §2: internal-repeat key = (unit fingerprint, template hash).
         let mut fp_buf = Vec::with_capacity(32);
@@ -1228,7 +1233,7 @@ pub fn scan_source(
         let g = Group {
             id: String::new(),
             tier: Tier::InternalRepeat,
-            prominence: report::Prominence::Substantial,
+            prominence,
             fingerprint: fingerprint::hex(xxhash_rust::xxh3::xxh3_128(&fp_buf)),
             token_count: r.template_tokens,
             value: f64::from(r.count - 1) * f64::from(r.template_tokens),
@@ -1335,9 +1340,10 @@ pub fn scan_source(
     main = group::dedupe_subset_groups(main);
     stats.groups_subsumed_subset = before - main.len();
     // Report weight (D75): classified once, here; rank, check, SARIF and the summary
-    // line all read `Group::prominence`.
+    // line all read `Group::prominence`. A group built micro (a literal-table internal
+    // repeat under `literal_table_repeats = "micro"`, D73) stays micro.
     for g in main.iter_mut().chain(test_groups.iter_mut()) {
-        g.prominence = group::prominence(g, &config.report);
+        g.prominence = g.prominence.max(group::prominence(g, &config.report));
     }
     for g in main
         .iter()

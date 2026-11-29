@@ -22,7 +22,8 @@ The initial implementation, built in four phases against the Rev 9 spec
 - **`internal-repeat` report gate (D73).** A finding needs at least
   `[thresholds] repeat_min_template_tokens` (15) tokens per repetition, and a
   single-statement run whose repetitions differ only in literals is dropped as a literal
-  table (`[report] drop_literal_table_repeats`). Both are counted:
+  table (`[report] literal_table_repeats = "drop"`; `"report"` keeps it, `"micro"` keeps it
+  at micro prominence). Both are counted:
   `stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`. The
   fold itself is unchanged. New `litdom` module: the literal census and
   `group_divergence`, a cross-unit literal-divergence measure.
