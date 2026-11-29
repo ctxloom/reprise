@@ -765,7 +765,7 @@ fn lower_stmts(fe: &dyn Frontend, node: Node, src: &str, log: &mut TransformLog)
 }
 
 /// A function-like node's `body` field, lowered as-is (an empty `Block` when absent): the
-/// default [`Frontend::lower_fn_body`], and the body of every loop lowering.
+/// default [`Frontend::lower_fn_body`], and the body of the loop (and C if) lowerings.
 /// Generic (`?Sized`) so the trait default can pass `self` without a `Sized` bound.
 pub(crate) fn lower_body<F: Frontend + ?Sized>(
     fe: &F,
