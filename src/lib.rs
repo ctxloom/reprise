@@ -632,7 +632,9 @@ impl ScanSpill {
     ) -> anyhow::Result<()> {
         if self.spilling {
             // Already engaged: stream just this wave.
-            self.spill_range(wave_start, units.len(), units, digests, li)
+            self.spill_range(wave_start, units.len(), units, digests, li)?;
+            memory::release_freed();
+            Ok(())
         } else if self.should_engage() {
             // The flip: lazily create the pack, then RETROACTIVELY spill
             // every unit accumulated so far (0..end, not wave_start..end —
@@ -640,6 +642,8 @@ impl ScanSpill {
             self.create_pack_lazily(li)?;
             self.spill_range(0, units.len(), units, digests, li)?;
             self.spilling = true;
+            // What the spill freed must leave RSS, or it bounded nothing (D92).
+            memory::release_freed();
             Ok(())
         } else {
             // Stay resident, no digests — today's under-gate path.
@@ -851,6 +855,9 @@ pub fn scan_source(
     };
 
     phase("extract", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // Step 2a (session `woozy-uncut-comic`): pack creation + the post-
     // extraction spill pass now live in `corpus_units_streaming` (scan-
@@ -951,6 +958,9 @@ pub fn scan_source(
     // WP-D: no `raw_trees` to drop — the memo (scoped to the `if config.inline
     // .enabled` block above) already went out of scope with it.
     phase("inline", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // ---- exact tier (P7 bucketing; plain) + inline-assisted exact matches ----
     let digests_opt = gate.over.then_some(digests.as_slice());
@@ -981,6 +991,9 @@ pub fn scan_source(
     }
 
     phase("exact", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // ---- near-miss tier (retrieval → histogram → AU; plain + variants) ----
     let near = matchtree::find_near_groups(
@@ -994,6 +1007,9 @@ pub fn scan_source(
         join_spill_dir.as_deref(),
     );
     phase("near", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // Pairs co-grouped by a tree tier — sequence regions between them are
     // echoes. (Inline-assisted groups do NOT suppress regions: an exact plain
@@ -1166,6 +1182,9 @@ pub fn scan_source(
         }
     }
     phase("sequence", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // ---- api-profile tier (spec §5.7): own section, never fails CI ----
     let mut api_groups = api::find_api_groups(
@@ -1177,6 +1196,9 @@ pub fn scan_source(
         &label_interner,
     );
     phase("api", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // ---- assemble, apply test policy, rank ----
     let mut main: Vec<Group> = Vec::new();

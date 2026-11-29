@@ -156,6 +156,53 @@ pub fn current_rss_bytes() -> Option<u64> {
     proc_status_bytes("VmRSS:")
 }
 
+/// Give the pages freed memory occupies back to the OS, now and from here on.
+///
+/// Over the gate this is what makes a spill *count*. jemalloc keeps freed pages
+/// resident as "dirty" for `dirty_decay_ms` (10 s) before returning them, so the
+/// trees a spill frees stay in RSS — and RSS, not live bytes, is what a cgroup
+/// OOM-kills on. Measured at redis (D92): forcing the spill moved the peak from 539
+/// to only ~645 MB of RSS with the default decay, but to 375-417 MB with decay 0; at
+/// the extraction boundary RSS read 259 MB against 152 MB live.
+///
+/// Mechanism: sets every arena's dirty and muzzy decay to 0, which purges what is
+/// dirty now and makes later frees return their pages as they happen. (The direct
+/// `arena.<i>.purge` mallctl takes no value, which `tikv_jemalloc_ctl::raw` cannot
+/// express — jemalloc rejects its zero-length write with EPERM.) Idempotent; calling
+/// it again purges anything left since.
+///
+/// Callers invoke it ONLY while the gate is over budget: a scan under budget never
+/// calls it and keeps jemalloc's default decay, paying nothing. A no-op where
+/// jemalloc is not compiled in (Windows, macOS). Where it is compiled in but is not
+/// the global allocator (the library linked into another binary, unit tests), it
+/// configures an allocator nothing allocates from — harmless.
+pub fn release_freed() {
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        // New arenas (initialized lazily, per thread) inherit these defaults.
+        // SAFETY: both are read-write `ssize_t` (`isize`) keys.
+        for name in [
+            &b"arenas.dirty_decay_ms\0"[..],
+            &b"arenas.muzzy_decay_ms\0"[..],
+        ] {
+            let _ = unsafe { tikv_jemalloc_ctl::raw::write(name, 0isize) };
+        }
+        let Ok(narenas) = tikv_jemalloc_ctl::arenas::narenas::read() else {
+            return;
+        };
+        for i in 0..narenas {
+            for kind in ["dirty", "muzzy"] {
+                let name = format!("arena.{i}.{kind}_decay_ms\0");
+                // SAFETY: `arena.<i>.{dirty,muzzy}_decay_ms` is a read-write
+                // `ssize_t`, and `isize` is `ssize_t` on every jemalloc target. An
+                // arena index that was never initialized fails with EFAULT, which
+                // leaves nothing to purge and is ignored.
+                let _ = unsafe { tikv_jemalloc_ctl::raw::write(name.as_bytes(), 0isize) };
+            }
+        }
+    }
+}
+
 /// `/proc/self/status` reports these in kB; the field is absent on non-Linux.
 fn proc_status_bytes(key: &str) -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
