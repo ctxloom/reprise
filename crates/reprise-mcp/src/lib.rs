@@ -307,6 +307,106 @@ mod tests {
         );
     }
 
+    /// A near clone whose token-count ratio falls between the two gates: outside a
+    /// `lo/hi ≥ candidate_sim (0.70)` band, inside production's
+    /// `hi ≤ lo·(1 + 2·max_divergence + 0.15) + 64` band.
+    fn base_py() -> &'static str {
+        "def report(records):
+    lines = []
+    total = 0
+    for record in records:
+        if not record.enabled:
+            continue
+        total += 1
+        lines.append(record.name)
+    return sep.join(lines)
+"
+    }
+
+    fn extended_py() -> &'static str {
+        "def report(records):
+    lines = []
+    total = 0
+    for record in records:
+        if not record.enabled:
+            continue
+        total += 1
+        lines.append(record.name)
+    lines.append(header.render(total, len(records), banner))
+    lines.append(footer.render(total, len(records), banner))
+    return sep.join(lines)
+"
+    }
+
+    #[test]
+    fn find_similar_size_prefilter_is_productions_gate() {
+        // MCP's pre-AU size prefilter must be production's (`size_gate_passes`), so a
+        // pair the CLI's near tier would anti-unify is anti-unified here too. Raising
+        // `max_divergence` widens production's gate; it must widen MCP's.
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("reprise.toml"),
+            "[thresholds]\nmax_divergence = 0.5\n",
+        );
+        write(dir.path().join("existing.py"), extended_py());
+        let root = dir.path();
+        let cfg = reprise::Config::load(root).unwrap();
+        let corpus = reprise::corpus_units(root, &cfg).unwrap();
+        let li = &corpus.label_interner;
+        let existing = corpus
+            .units
+            .iter()
+            .find(|u| u.name == "report")
+            .expect("the existing unit is extracted");
+        let cand = reprise::unit::units_from_source_with_interner(
+            base_py(),
+            reprise::lang::Lang::Python,
+            &cfg,
+            li,
+        )
+        .into_iter()
+        .max_by_key(|u| u.token_count)
+        .unwrap();
+        let (lo, hi) = (
+            cand.token_count.min(existing.token_count),
+            cand.token_count.max(existing.token_count),
+        );
+        // The pair sits where the gates disagree: outside a 0.70 ratio band, inside
+        // production's gate, and anti-unification accepts it under this config.
+        assert!(
+            f64::from(lo) / f64::from(hi) < cfg.thresholds.candidate_sim,
+            "pair is outside a candidate_sim ratio band: {lo} vs {hi}"
+        );
+        assert!(
+            reprise::matchtree::size_gate_passes(cand.token_count, existing.token_count, &cfg),
+            "production's size gate admits {lo} vs {hi}"
+        );
+        let ir = reprise::frontend::has_ir_frontend(reprise::lang::Lang::Python);
+        let outcome = reprise::au::anti_unify(
+            cand.tree.expect_resident(),
+            existing.tree.expect_resident(),
+            None,
+            ir,
+            li,
+        );
+        assert!(
+            outcome.divergence <= cfg.thresholds.max_divergence
+                && outcome.holes.len() as u32 <= cfg.thresholds.max_holes,
+            "anti-unification accepts the pair: divergence {} holes {}",
+            outcome.divergence,
+            outcome.holes.len()
+        );
+
+        let out = find_similar_json(root.to_str().unwrap(), base_py(), "python").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["match_count"].as_u64().unwrap(),
+            1,
+            "MCP reports the near clone production's gate admits: {out}"
+        );
+        assert_eq!(v["matches"][0]["kind"], "near", "{out}");
+    }
+
     #[test]
     fn find_similar_reuses_the_per_file_cache() {
         // §7 M1 / D46: find_similar must go through `reprise::corpus_units`, the
