@@ -724,3 +724,99 @@ fn inliner_can_be_disabled() {
             .any(|g| g.tier.to_string() == "inline-assisted")
     );
 }
+
+// ---------- api-profile tier on the historical profile (TypeScript, no IR frontend) ----------
+
+const TS_API_A: &str = r#"
+function syncWidgets(ids: number[]): number {
+  let ok = 0;
+  for (const id of ids) {
+    const w = openWidget(id);
+    if (w > 10) {
+      flushWidget(w);
+      ok += 1;
+    }
+  }
+  return finalizeRegistry(ok);
+}
+"#;
+
+const TS_API_B: &str = r#"
+function auditWidgetBatch(batch: number[][], limit: number): number {
+  let score = 0;
+  let penalties = 0;
+  for (const pair of batch) {
+    const scaled = pair[0] * 3 + pair[1] % 97;
+    const w = openWidget(scaled);
+    if (w > limit) {
+      flushWidget(w);
+      score += w * 2 + penalties;
+    } else {
+      penalties += 3;
+    }
+  }
+  return finalizeRegistry(score + penalties * 5);
+}
+"#;
+
+#[test]
+fn api_profile_pairs_structurally_different_reimplementations_historical_profile() {
+    // The api tier reads calls, callees and loop/branch/return context through the historical
+    // `Shapes` arms on TypeScript; the signature and pairing must match the IR path's.
+    let report = scan_snippets("ts", &[TS_API_A, TS_API_B]);
+    assert_eq!(report.stats.api_signatures, 2, "{:?}", report.stats);
+    assert!(
+        pair_groups(&report, "near-normalized").is_empty()
+            && pair_groups(&report, "exact-normalized").is_empty(),
+        "corpus is supposed to be structurally divergent"
+    );
+    assert_eq!(report.api_groups.len(), 1, "{:#?}", report.api_groups);
+    let g = &report.api_groups[0];
+    assert_eq!(g.tier.to_string(), "api-profile");
+    assert_eq!(g.members.len(), 2);
+    let evidence = g.template.as_ref().expect("api finding needs evidence");
+    for name in ["openWidget", "flushWidget", "finalizeRegistry"] {
+        assert!(
+            evidence.contains(name),
+            "evidence missing {name}: {evidence}"
+        );
+    }
+    assert!(
+        evidence.contains("loop"),
+        "no context rendering: {evidence}"
+    );
+}
+
+#[test]
+fn api_profile_requires_min_distinct_rare_callees_historical_profile() {
+    // Two distinct callees, below `api_min_distinct_rare` → no signature (TypeScript).
+    let a = r#"
+function pollOne(ids: number[]): number {
+  let n = 0;
+  for (const id of ids) {
+    const w = openWidget(id);
+    if (w > 4) {
+      n += w * 3;
+    }
+  }
+  return finalizeRegistry(n);
+}
+"#;
+    let b = r#"
+function pollTwo(ids: number[], cap: number): number {
+  let n = 7;
+  for (const id of ids) {
+    const w = openWidget(id + 1);
+    if (w < cap) {
+      n += w + 2;
+    } else {
+      n -= 1;
+    }
+  }
+  return finalizeRegistry(n * 2);
+}
+"#;
+    let report = scan_snippets("ts", &[a, b]);
+    assert_eq!(report.stats.api_signatures, 0);
+    assert!(report.api_groups.is_empty(), "{:#?}", report.api_groups);
+}

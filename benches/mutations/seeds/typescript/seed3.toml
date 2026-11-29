@@ -1,0 +1,9 @@
+# Curated mutation maps (DECISIONS.md D6): unit-local identifiers only.
+[rename]
+reducePair = "shrinkPair"
+a = "x"
+b = "y"
+log = "trace"
+
+[literals]
+'"step: "' = '"round: "'

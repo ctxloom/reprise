@@ -845,7 +845,7 @@ fn kind_keyword(kind: Kind) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, Normalizer};
+    use crate::config::Config;
     use crate::fingerprint::{HashMode, merkle_mode, ops};
     use crate::lang::Lang;
 
@@ -872,6 +872,37 @@ def h(a, b, c, d):
     return d
 ";
 
+    /// The same deep shape in TypeScript, which has no IR frontend: anti_unify runs with the
+    /// historical `LanguageProfile` as its structural oracle (the `!ir` branch).
+    const DEEP_TS_A: &str = "\
+function g(a: number, b: number, c: number, d: number): number {
+  if (a > b) {
+    for (const i of range(c)) {
+      while (d > 0) {
+        const r = a + b * c - d;
+        const s = (a + b) * (c - d);
+        d = d - r + s;
+      }
+    }
+  }
+  return d;
+}
+";
+    const DEEP_TS_B: &str = "\
+function h(a: number, b: number, c: number, d: number): number {
+  if (a > b) {
+    for (const i of range(c)) {
+      while (d > 0) {
+        const r = a + b * c - d;
+        const s = (a - b) * (c + d);
+        d = d + r - s;
+      }
+    }
+  }
+  return d;
+}
+";
+
     fn nodes(n: &NormNode) -> u64 {
         1 + n.children.iter().map(nodes).sum::<u64>()
     }
@@ -880,19 +911,33 @@ def h(a, b, c, d):
         li: std::sync::Arc<crate::intern::LabelInterner>,
         ua: crate::unit::Unit,
         ub: crate::unit::Unit,
+        lang: Lang,
         ir: bool,
     }
 
-    fn fixture() -> Fixture {
-        let cfg = Config::default();
-        let li = crate::intern::LabelInterner::new();
-        let ua =
-            crate::unit::units_from_source_with_interner(DEEP_A, Lang::Python, &cfg, &li).remove(0);
-        let ub =
-            crate::unit::units_from_source_with_interner(DEEP_B, Lang::Python, &cfg, &li).remove(0);
-        let ir = cfg.normalize.normalizer == Normalizer::Ir
-            && crate::frontend::has_ir_frontend(Lang::Python);
-        Fixture { li, ua, ub, ir }
+    /// One fixture per normalizer path: Python on the IR, TypeScript on the historical
+    /// profile.
+    fn fixtures() -> Vec<Fixture> {
+        [
+            (Lang::Python, DEEP_A, DEEP_B),
+            (Lang::TypeScript, DEEP_TS_A, DEEP_TS_B),
+        ]
+        .into_iter()
+        .map(|(lang, a, b)| {
+            let cfg = Config::default();
+            let li = crate::intern::LabelInterner::new();
+            let ua = crate::unit::units_from_source_with_interner(a, lang, &cfg, &li).remove(0);
+            let ub = crate::unit::units_from_source_with_interner(b, lang, &cfg, &li).remove(0);
+            let ir = crate::unit::is_ir(lang, &cfg);
+            Fixture {
+                li,
+                ua,
+                ub,
+                lang,
+                ir,
+            }
+        })
+        .collect()
     }
 
     /// THE O(k) PROPERTY — the defect this test exists to pin.
@@ -908,9 +953,20 @@ def h(a, b, c, d):
     /// this box, the op count does not drift at all.
     #[test]
     fn anti_unify_hashes_each_node_once_per_mode() {
-        let f = fixture();
+        let fixtures = fixtures();
+        assert_eq!(
+            fixtures.iter().map(|f| f.ir).collect::<Vec<_>>(),
+            [true, false],
+            "one fixture per normalizer path"
+        );
+        for f in fixtures {
+            anti_unify_hashes_each_node_once_per_mode_on(&f);
+        }
+    }
+
+    fn anti_unify_hashes_each_node_once_per_mode_on(f: &Fixture) {
         let (ta, tb) = (f.ua.tree.expect_resident(), f.ub.tree.expect_resident());
-        let profile = (!f.ir).then(|| Lang::Python.profile());
+        let profile = (!f.ir).then(|| f.lang.profile());
         let k = nodes(ta) + nodes(tb);
 
         // Snapshot AFTER extraction (which hashes too) so we count only anti_unify.
@@ -923,9 +979,10 @@ def h(a, b, c, d):
         assert_eq!(
             used,
             2 * k,
-            "anti_unify computed {used} node-hashes for {k} nodes ({:.1}x per node); \
+            "{:?}: anti_unify computed {used} node-hashes for {k} nodes ({:.1}x per node); \
              a node must be hashed ONCE PER MODE (2 * {k} = {}). More than that means \
              a subtree is being re-hashed once per ancestor (the O(k*depth) defect).",
+            f.lang,
             used as f64 / k as f64,
             2 * k,
         );
@@ -938,8 +995,12 @@ def h(a, b, c, d):
     /// outer gate; this is the same invariant pinned at the unit.)
     #[test]
     fn bottom_up_hashes_equal_unmemoized_merkle_for_every_node() {
-        let f = fixture();
+        for f in fixtures() {
+            bottom_up_hashes_equal_unmemoized_merkle_on(&f);
+        }
+    }
 
+    fn bottom_up_hashes_equal_unmemoized_merkle_on(f: &Fixture) {
         for root in [f.ua.tree.expect_resident(), f.ub.tree.expect_resident()] {
             let th = crate::fingerprint::tree_hashes(&[root], &f.li);
             assert_eq!(th.masked.len() as u64, nodes(root), "one slot per node");

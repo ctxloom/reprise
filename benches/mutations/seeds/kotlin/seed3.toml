@@ -1,0 +1,12 @@
+# Curated mutation maps (DECISIONS.md D6): unit-local identifiers only.
+# The seed reassigns its parameters, as tests/lang_kotlin.rs's KT_ITER does: the
+# historical Kotlin tail-call lowering rebinds parameters sequentially, which is
+# sound only when no new argument reads another rebound parameter.
+[rename]
+countHalvings = "countSplits"
+n = "size"
+steps = "rounds"
+log = "trace"
+
+[literals]
+'"step: "' = '"round: "'
