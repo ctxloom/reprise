@@ -84,7 +84,9 @@ pub const GRAMMAR_VERSIONS: &[&str] = &[
 /// Versions 7–9 are skipped: the measurement prototype of that change used them, so caches
 /// written at those versions with other `InternalRepeat` layouts exist in measured corpora.
 /// v11: units carry a `UnitRole` (production / test body / test support) in place of a test
-/// flag, and Rust classifies by harness attribute, `cfg(test)` scope and `.test.rs` file name.
+/// flag, and Rust classifies by harness attribute, `cfg(test)` scope and `.test.rs` file name;
+/// Rust macro token trees keep their operator tokens (`assert!(!x)` ≠ `assert!(x)`); exact
+/// groups below the unit floor (micro-exact) need each unit's distinct-kind count.
 pub const EXTRACTION_VERSION: u32 = 11;
 
 /// Cache key for one source file (D8: the version-keying IS the filename).

@@ -10,7 +10,7 @@ use super::{
 use crate::ir::kind;
 use crate::ir::transform::TransformLog;
 use crate::lang::Lang;
-use crate::tree::{Bucket, NormNode};
+use crate::tree::{Bucket, Label, NormNode};
 use tree_sitter::Node;
 
 /// Lower a Rust `function_item` CST node to a canonical IR tree + its transform log
@@ -106,6 +106,7 @@ pub(crate) const RESIDUE_KINDS: &[&str] = &[
     "index_expression",      // xs[i] → Index (inline make_index)
     "let_declaration",       // let PAT = v (lower_let_rust)
     "assignment_expression", // x = v / (a, b) = (X, Y) (lower_assignment_rust)
+    "token_tree",            // a macro's unexpanded arguments, operators kept (lower_token_tree)
     // Referenced only by the tail-return residue (return_tail's non-value guards).
     "use_declaration",
     "empty_statement",
@@ -159,6 +160,7 @@ impl Frontend for Rust {
             "assignment_expression" => {
                 Some(lower_assignment_rust(self, node, field, span, src, log))
             }
+            "token_tree" => Some(lower_token_tree(self, node, field, span, src, log)),
             _ => Some(native(self, node, field, span, src, log)),
         }
     }
@@ -221,6 +223,82 @@ impl Frontend for Rust {
             || rust_in_cfg_test(node, src);
         crate::testrole::UnitRole::from_evidence(body, context)
     }
+}
+
+/// Is this anonymous token inside a macro's token tree an operator, and so kept? Operators are
+/// code: `assert!(!x)` is the opposite assertion of `assert!(x)`, and `a - b` is not `a + b`.
+/// Every other anonymous token is left out, as it is outside macros: delimiters and separators
+/// (the tree's nesting and sibling order encode them; `vec![a, b]` means `vec!(a, b)`), path and
+/// field punctuation (`.`, `::`, `:`), and keywords. Shared by both normalizers
+/// (`lang::rust::keep_anon`); measured in D80.
+pub(crate) fn token_tree_keeps(token: &str) -> bool {
+    matches!(
+        token,
+        "!" | "-"
+            | "*"
+            | "&"
+            | "?"
+            | "+"
+            | "/"
+            | "%"
+            | "^"
+            | "|"
+            | "&&"
+            | "||"
+            | "<<"
+            | ">>"
+            | "=="
+            | "!="
+            | "<"
+            | ">"
+            | "<="
+            | ">="
+            | "="
+            | "+="
+            | "-="
+            | "*="
+            | "/="
+            | "%="
+            | "^="
+            | "&="
+            | "|="
+            | "<<="
+            | ">>="
+            | ".."
+            | "..="
+    )
+}
+
+/// A macro's token tree, unexpanded (D44): `NativeStmt[token_tree]` over its leaves in source
+/// order — named leaves lowered as usual (identifiers, literals, nested token trees), and every
+/// operator token kept as a leaf whose kind is its text ([`token_tree_keeps`]).
+fn lower_token_tree(
+    fe: &Rust,
+    node: Node,
+    field: Option<&str>,
+    span: (u32, u32),
+    src: &str,
+    log: &mut TransformLog,
+) -> NormNode {
+    let mut children = Vec::new();
+    let mut cursor = node.walk();
+    for c in node.children(&mut cursor) {
+        if c.is_named() {
+            if let Some(n) = fe.lower_node(c, None, src, log) {
+                children.push(n);
+            }
+        } else {
+            let tok = c.utf8_text(src.as_bytes()).unwrap_or_default();
+            if token_tree_keeps(tok) {
+                children.push(NormNode::token(
+                    tok,
+                    (c.start_byte() as u32, c.end_byte() as u32),
+                ));
+            }
+        }
+    }
+    let tag = log.label_interner().intern(node.kind());
+    NormNode::new(kind::NATIVE_STMT, field, span, children).with_label(Label::External(tag))
 }
 
 /// Lower a Rust `block` that sits in the function's **return position**: every statement

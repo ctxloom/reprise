@@ -111,7 +111,7 @@ impl LanguageProfile for PythonProfile {
         kind == "parenthesized_expression"
     }
 
-    fn keep_anon_parent(&self, parent_kind: &str) -> bool {
+    fn keep_anon(&self, parent_kind: &str, _token: &str) -> bool {
         // `not_operator` is deliberately absent: its kind implies the operator,
         // and the loop lowering synthesizes token-less `not_operator` nodes.
         matches!(

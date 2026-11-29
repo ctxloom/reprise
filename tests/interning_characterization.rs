@@ -4,8 +4,8 @@
 //!
 //! - `fingerprint_snapshot_is_stable`: every unit's fingerprint across the wild
 //!   fixtures, under both normalizers, hashed into one literal. A change here means a
-//!   fingerprint moved — forbidden by this WP (no `FINGERPRINT_SCHEME`/`SCHEME_VERSION`
-//!   bump is in scope).
+//!   fingerprint moved. Re-pin only for a deliberate extraction change that bumps
+//!   `EXTRACTION_VERSION` (last: v11, macro token-tree operators, D80).
 //! - `d19_blob_bytes_are_stable`: the D19 on-disk cache format (what `cache::store`
 //!   would write) for one fixed fixture file, hashed into a literal. Whether this stays
 //!   green AFTER the refactor is the FACTUAL test that decides the `EXTRACTION_VERSION`
@@ -72,7 +72,7 @@ fn fingerprint_snapshot_is_stable_historical() {
     let digest = fingerprint_digest(WILD_DIRS, Normalizer::Historical);
     assert_eq!(
         format!("{digest:032x}"),
-        "ddaf9973c1de4b713f5ccaf10c59a80e",
+        "e3ad1949bfca6159672b0bbd2637b28b",
         "historical-normalizer fingerprint digest drifted — the interning WP must not \
          move any fingerprint; if this fails after a change, that change broke the \
          byte-identical-fingerprints invariant, not this test"
@@ -86,7 +86,7 @@ fn fingerprint_snapshot_is_stable_ir() {
     let digest = fingerprint_digest(&dirs, Normalizer::Ir);
     assert_eq!(
         format!("{digest:032x}"),
-        "76f12660cdc2797ed251ab3c30f5e5ce",
+        "e2449b6ddedd9afaceeef9d3b8ac2787",
         "ir-normalizer fingerprint digest drifted — the interning WP must not move any \
          fingerprint; if this fails after a change, that change broke the \
          byte-identical-fingerprints invariant, not this test"
@@ -122,7 +122,7 @@ fn d19_blob_bytes_are_stable() {
     let digest = xxh3_128(&bytes);
     assert_eq!(
         (bytes.len(), format!("{digest:032x}")),
-        (11470usize, "4889d43f9aefe767b24efd4ac8b9373f".to_string()),
+        (11473usize, "f3c3b24e79fd85f08e0240739846052c".to_string()),
         "D19 FileUnits serialization for w1_gin_marshalxml/a.go drifted; see this test's \
          doc comment for what that means for EXTRACTION_VERSION"
     );

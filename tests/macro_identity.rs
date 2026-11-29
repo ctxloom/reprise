@@ -74,3 +74,76 @@ fn macro_literal_arguments_bucket_like_any_literal() {
     let t = table(["code", "code", "code", "code"]);
     assert_eq!(au(&t, &t.replace("alpha.", "beta.")), (0, 0.0));
 }
+
+/// The exact fingerprint of the first unit of `src` under `normalizer`.
+fn fp(src: &str, normalizer: reprise::config::Normalizer) -> u128 {
+    let mut cfg = Config::default();
+    cfg.normalize.normalizer = normalizer;
+    let li = Arc::new(LabelInterner::new());
+    reprise::unit::units_from_source_with_interner(src, Lang::Rust, &cfg, &li)[0].fingerprint
+}
+
+fn in_assert(arg: &str) -> String {
+    format!(
+        "fn check(entry: &Registry, name: &str, cfg: &Config, a: u32, b: u32) {{\n    \
+         let scope = cfg.scope();\n    assert!({arg});\n    entry.touch(name, scope);\n}}\n"
+    )
+}
+
+const NORMALIZERS: [reprise::config::Normalizer; 2] = [
+    reprise::config::Normalizer::Ir,
+    reprise::config::Normalizer::Historical,
+];
+
+/// An operator inside a macro's token tree is code: `assert!(!x)` is the opposite assertion
+/// of `assert!(x)`. Every operator token reaches the fingerprint, on both normalizers.
+#[test]
+fn macro_operators_reach_the_fingerprint() {
+    let mut lost = Vec::new();
+    for (x, y) in [
+        (
+            "entry.is_registered(name, cfg.scope())",
+            "!entry.is_registered(name, cfg.scope())",
+        ),
+        ("a + b > 3", "a - b > 3"),
+        ("a == b", "a != b"),
+        ("a < b", "a > b"),
+        ("a <= b", "a >= b"),
+        ("a > 0 && b > 0", "a > 0 || b > 0"),
+        ("entry.get(&name).is_some()", "entry.get(name).is_some()"),
+        ("*entry.count() > a", "entry.count() > a"),
+        ("entry.parse(name)?.ok()", "entry.parse(name).ok()"),
+        ("a & b == 0", "a | b == 0"),
+    ] {
+        for n in NORMALIZERS {
+            if fp(&in_assert(x), n) == fp(&in_assert(y), n) {
+                lost.push(format!("{x:?} vs {y:?} under {}", n.as_str()));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "operators lost:\n{}", lost.join("\n"));
+}
+
+/// Precision's converse: what does not change meaning still converges. Renamed locals,
+/// bucketed literals, and the macro's delimiter style (`vec![..]` vs `vec!(..)`) align.
+#[test]
+fn macro_token_trees_still_converge_on_renames_and_delimiters() {
+    for (x, y) in [
+        (
+            "fn f(a: u32) { assert!(!a.is_ok()); }",
+            "fn g(b: u32) { assert!(!b.is_ok()); }",
+        ),
+        (
+            "fn f(a: u32) { assert!(a > 3); }",
+            "fn g(a: u32) { assert!(a > 7); }",
+        ),
+        (
+            "fn f(a: u32) { let v = vec![a, a]; }",
+            "fn f(a: u32) { let v = vec!(a, a); }",
+        ),
+    ] {
+        for n in NORMALIZERS {
+            assert_eq!(fp(x, n), fp(y, n), "{x:?} vs {y:?} under {}", n.as_str());
+        }
+    }
+}

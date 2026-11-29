@@ -169,7 +169,7 @@ fn convert(
     if !node.is_named() {
         // Anonymous tokens are punctuation/keywords implied by the parent kind,
         // except operators, which are semantic (kept as their own kind).
-        if profile.keep_anon_parent(parent_kind) {
+        if profile.keep_anon(parent_kind, text()) {
             return Some(NormNode::token(text(), span));
         }
         return None;

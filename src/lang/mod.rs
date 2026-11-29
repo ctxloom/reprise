@@ -196,8 +196,8 @@ pub trait LanguageProfile: Sync {
         false
     }
 
-    /// Parents under which anonymous tokens are semantic (operators) and kept.
-    fn keep_anon_parent(&self, parent_kind: &str) -> bool;
+    /// Is this anonymous token, under a parent of this kind, semantic (an operator) and kept?
+    fn keep_anon(&self, parent_kind: &str, token: &str) -> bool;
 
     /// Identifier positions that are always external regardless of the
     /// declared set (field names, attribute access, type names). `Kind`/`Field`-

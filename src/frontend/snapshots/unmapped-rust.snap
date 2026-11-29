@@ -1,5 +1,5 @@
 grammar: rust (unmapped → native)
-unmapped named kinds (113):
+unmapped named kinds (112):
   abstract_type
   arguments
   array_expression
@@ -85,7 +85,6 @@ unmapped named kinds (113):
   token_binding_pattern
   token_repetition
   token_repetition_pattern
-  token_tree
   token_tree_pattern
   trait_bounds
   trait_item

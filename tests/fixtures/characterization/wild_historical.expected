@@ -303,13 +303,13 @@ duplicated_tokens_pct=0.0
 clones_per_kloc=0.0
 #### w9_ripgrep_cpufeatures ####
 == groups (1) ==
-g1 tier=internal-repeat fp=e882f2f90e76dc8bc732469361a81ced tokens=20 value=40.0 div=0.0 note=None chain=None template_hash=None
+g1 tier=internal-repeat fp=edf8f254ddad4d13f610a2378cb8cc2e tokens=21 value=42.0 div=0.0 note=None chain=None template_hash=None
   member a.rs:runtime_cpu_features span=(6, 13) lang=rust degraded=false
 == test_groups (0) ==
 == api_groups (0) ==
 == weak_groups (0) ==
 == unit_index (1) ==
-a.rs:runtime_cpu_features span=(1, 34) fp=dce370b5ad3944c0dda6e761bb482309 accept_drift=false
+a.rs:runtime_cpu_features span=(1, 34) fp=d87069624189667c0add3f7ba6a73fa7 accept_drift=false
 == stats ==
 files_scanned=1
 files_skipped_generated=0
@@ -331,7 +331,7 @@ api_signatures=0
 suppressed_units=0
 retrieval=RetrievalStats { candidates_landmark: 0, candidates_landmark_coverage_gated: 0, candidates_total: 0, offset_histogram_rejected: 0, htree_rejected: 0, divergence_rejected: 0, inline_caller_floor_rejected: 0, inline_source_divergence_rejected: 0, verified_pairs: 0, landmark_index_size: 0, landmark_admitted_peaks: 0 }
 total_lines=34
-total_tokens=71
+total_tokens=74
 duplicated_lines=8
 duplicated_lines_pct=23.529411764705884
 duplicated_tokens=0

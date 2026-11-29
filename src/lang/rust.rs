@@ -108,14 +108,15 @@ impl LanguageProfile for RustProfile {
         kind == "parenthesized_expression"
     }
 
-    fn keep_anon_parent(&self, parent_kind: &str) -> bool {
-        matches!(
-            parent_kind,
+    fn keep_anon(&self, parent_kind: &str, token: &str) -> bool {
+        match parent_kind {
             "binary_expression"
-                | "compound_assignment_expr"
-                | "unary_expression"
-                | "range_expression"
-        )
+            | "compound_assignment_expr"
+            | "unary_expression"
+            | "range_expression" => true,
+            "token_tree" => crate::frontend::rust::token_tree_keeps(token),
+            _ => false,
+        }
     }
 
     fn always_external(&self, kind: Kind, _field: Option<Field>, _parent_kind: Kind) -> bool {

@@ -184,7 +184,7 @@ impl LanguageProfile for TypeScriptProfile {
         kind == "parenthesized_expression"
     }
 
-    fn keep_anon_parent(&self, parent_kind: &str) -> bool {
+    fn keep_anon(&self, parent_kind: &str, _token: &str) -> bool {
         matches!(
             parent_kind,
             "binary_expression"

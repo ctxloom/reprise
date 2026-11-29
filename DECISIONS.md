@@ -2447,3 +2447,45 @@ tier names plus `none`, parsed by `Tier::parse_fail_on`, not a hand-kept list.
 `out-precision-2/u2-bench-mutations.txt` matches unit 1's run in every class. Unknown keys are
 still ignored, so a leftover `[cache] enabled = false` is silently a no-op (pre-release: no
 migration).
+
+## D80 — Operator tokens inside a Rust macro's token tree are kept (2026-11-28)
+
+**The defect.** Reproduced on release/0.8 (58fc4b4): two fns identical except
+`assert!(entry.is_registered(name, cfg.scope()))` vs `assert!(!entry.is_registered(..))` grouped
+as `exact-normalized`, divergence 0.0. D74 showed a macro keeps its name and its token tree's
+*named* leaves. The cause is the unnamed ones: both normalizers walk a token tree's named children
+only (the IR's `native()` via `lower_stmts`; the historical `convert` keeps anonymous tokens only
+under `keep_anon_parent` kinds, which did not include `token_tree`). Every operator in a macro
+argument is anonymous, so all were lost. `tests/macro_identity.rs::macro_operators_reach_the_fingerprint`
+was red for all ten pairs on both normalizers: `!`, `+`/`-`, `==`/`!=`, `<`/`>`, `<=`/`>=`,
+`&&`/`||`, `&`, `*`, `?`, `&`/`|`.
+
+**Decision.** `frontend::rust::token_tree_keeps` is the one allowlist of Rust operator tokens
+(unary, arithmetic, bitwise, logical, comparison, assignment and compound assignment, `..`/`..=`).
+The IR lowers `token_tree` in a Rust residue arm (`lower_token_tree`): named children as before,
+then each allowlisted token as a leaf whose kind is its text, in source order, under the same
+`NativeStmt[token_tree]` node. The historical path reaches the same predicate through
+`LanguageProfile::keep_anon(parent_kind, token)`, which replaces `keep_anon_parent`. Macros stay
+unexpanded (D44). `EXTRACTION_VERSION` stays at this branch's 11.
+
+**Why an allowlist, not "every token but delimiters".** Measured both (`out-precision-2`,
+cold capped scans against unit 1's build). Keeping every non-delimiter token also kept `.`,
+`::` and `:`, which inflated ctxloom's token total 5.2% (1,356,323 → 1,426,443), lifted 231 units
+over the size floor and added 331 test-section groups (1996 → 2327), mostly micro
+`exact-region` runs in assertion-heavy tests: a token-count shift, not a precision fix
+(`u3a-stats.txt`). The operator allowlist moves the total 1.2% (→ 1,372,685) and the test section
+1996 → 2046, main 1592 → 1603 (`u3a-eval-vs-u1.txt`).
+
+**Measured on the labels** (`u3a-eval-vs-u1.txt`): **no strong group changes**; 6 of 604 move.
+ctxloom-other g363 (`output_reports_containing`/`_not_containing`) and g776
+(`recorded_input`/`recorded_input_lacks`), both marginal and labelled "deliberate
+positive/negative twins", leave `exact-normalized` for micro `near-normalized`: the defect itself.
+ctxloom-near g52 (incidental, fp) drops out. Marginal ctxloom-near g334 micro → substantial, g424
+near → micro exact-region, ctxloom-other g124 dropped → micro near. The reprise slice is
+unchanged. bench-mutations unchanged in every class. The pinned characterization fixtures move
+only where `=` appears in a named macro argument (`format!("{sign}", sign = sign(x))`), and
+`tests/fixtures/cache_compat/fileunits_v11.bin` is the recaptured cache blob for this branch's
+version.
+
+**Limits.** Keywords inside a token tree (`as`, `if`, `mut`, `move`) are still dropped: a macro
+argument `x as u8` matches `x`. Unmeasured; extend the allowlist with labels if it bites.

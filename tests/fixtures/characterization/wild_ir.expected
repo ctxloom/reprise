@@ -17,7 +17,7 @@ g5 tier=exact-normalized fp=ebfb0748b4bb555117a070799d9de169 tokens=43 value=43.
 g6 tier=exact-normalized fp=e4d909fce7f8a11c8de99e2fb0b1f3e0 tokens=39 value=39.0 div=0.0 note=None chain=None template_hash=None
   member w2_ripgrep_bytecount/a.rs:byte_count span=(2, 7) lang=rust degraded=false
   member w2_ripgrep_bytecount/a.rs:byte_count span=(11, 16) lang=rust degraded=false
-g7 tier=internal-repeat fp=2cd382ea97bd378e2762b950d218b5a1 tokens=18 value=36.0 div=0.0 note=None chain=None template_hash=None
+g7 tier=internal-repeat fp=86313e615511613bdffc1ab90c7900b6 tokens=19 value=38.0 div=0.0 note=None chain=None template_hash=None
   member w9_ripgrep_cpufeatures/a.rs:runtime_cpu_features span=(6, 13) lang=rust degraded=false
 g8 tier=near-normalized fp=019a86b0ef1c62405424baa0e7b931fe tokens=34 value=34.0 div=0.058823529411764705 note=None chain=None template_hash=Some(1976688396362393903)
   member w6_flask_maxprops/a.py:max_content_length span=(3, 29) lang=python degraded=false
@@ -47,7 +47,7 @@ w8_ripgrep_convert/a.rs:str span=(6, 11) fp=6847017b5fe0efa1a4f4380f514b2fa5 acc
 w8_ripgrep_convert/a.rs:string span=(13, 18) fp=16f65687941a7cf85cf443f13e11178d accept_drift=false
 w8_ripgrep_convert/a.rs:usize span=(20, 22) fp=8562acbaa3f12ca44e4398128116f355 accept_drift=false
 w8_ripgrep_convert/a.rs:u64 span=(24, 26) fp=8562acbaa3f12ca44e4398128116f355 accept_drift=false
-w9_ripgrep_cpufeatures/a.rs:runtime_cpu_features span=(1, 34) fp=ef5e3088bb47a25e8a39a571f20bc98d accept_drift=false
+w9_ripgrep_cpufeatures/a.rs:runtime_cpu_features span=(1, 34) fp=b24fbfe96a5193cddbdb4f39044a36a6 accept_drift=false
 wc1_ext4_extspaceroot/a.c:ext4_ext_space_root span=(1, 13) fp=3bc1782f71de90c0ec5c4c771407f9c4 accept_drift=false
 wc1_ext4_extspaceroot/a.c:ext4_ext_space_root_idx span=(15, 27) fp=3bc1782f71de90c0ec5c4c771407f9c4 accept_drift=false
 wc2_ext4_mbbits/a.c:mb_clear_bits span=(1, 17) fp=45f52fc08de0ac51a7ab084ad9670f28 accept_drift=false
@@ -73,9 +73,9 @@ api_signatures=8
 suppressed_units=0
 retrieval=RetrievalStats { candidates_landmark: 4, candidates_landmark_coverage_gated: 0, candidates_total: 4, offset_histogram_rejected: 0, htree_rejected: 0, divergence_rejected: 1, inline_caller_floor_rejected: 0, inline_source_divergence_rejected: 0, verified_pairs: 3, landmark_index_size: 836, landmark_admitted_peaks: 333 }
 total_lines=378
-total_tokens=1266
+total_tokens=1269
 duplicated_lines=248
 duplicated_lines_pct=65.60846560846561
 duplicated_tokens=530
-duplicated_tokens_pct=41.864139020537124
+duplicated_tokens_pct=41.765169424743895
 clones_per_kloc=23.80952380952381

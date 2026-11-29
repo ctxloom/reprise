@@ -28,6 +28,12 @@ The initial implementation, built in four phases against the Rev 9 spec
   fold itself is unchanged. New `litdom` module: the literal census and
   `group_divergence`, a cross-unit literal-divergence measure. bench-mutations gains an
   `ir-unrolled-table` class that guards the tier's recall.
+- **Operators inside Rust macros reach the fingerprint (D80).** A macro's token tree kept
+  its identifiers and literals but dropped every anonymous token, so `assert!(x)` and
+  `assert!(!x)` grouped as `exact-normalized` with divergence 0. Operator tokens (`!`,
+  `-`, `&`, `*`, `?`, comparisons, arithmetic, logical, assignment, ranges) are now
+  leaves of the token tree on both normalizers; delimiters, separators and path
+  punctuation are still dropped. Macros stay unexpanded (D44).
 - **`prominence` on every group (D75).** `"substantial"` or `"micro"`, one
   classification for both micro notions: `exact-region` below `micro_region_tokens`,
   and — new — `near-normalized` below `[report] micro_near_tokens` (60) unless
