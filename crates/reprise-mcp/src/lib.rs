@@ -170,13 +170,10 @@ fn compare(
         });
     }
 
-    // Cheap size prefilter before the expensive anti-unification: a near clone
-    // (divergence ≤ max_divergence) cannot have wildly different token counts.
-    if !size_compatible(
-        cand.token_count,
-        u.token_count,
-        cfg.thresholds.candidate_sim,
-    ) {
+    // Cheap size prefilter before the expensive anti-unification. It IS production's
+    // near-tier size gate, not a copy: MCP and the CLI must agree on which pairs are
+    // worth anti-unifying, under the same `max_divergence` and machinery-hole slack.
+    if !reprise::matchtree::size_gate_passes(cand.token_count, u.token_count, cfg) {
         return None;
     }
 
@@ -206,13 +203,6 @@ fn compare(
     } else {
         None
     }
-}
-
-/// Token-count ratio prefilter: skip pairs too different in size to be a near
-/// clone. Uses reprise's own candidate-similarity threshold as the band.
-fn size_compatible(a: u32, b: u32, candidate_sim: f64) -> bool {
-    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-    hi != 0 && f64::from(lo) / f64::from(hi) >= candidate_sim
 }
 
 #[cfg(test)]
@@ -308,7 +298,7 @@ mod tests {
     }
 
     /// A near clone whose token-count ratio falls between the two gates: outside a
-    /// `lo/hi ≥ candidate_sim (0.70)` band, inside production's
+    /// `lo/hi ≥ 0.70` ratio band, inside production's
     /// `hi ≤ lo·(1 + 2·max_divergence + 0.15) + 64` band.
     fn base_py() -> &'static str {
         "def report(records):
@@ -371,11 +361,11 @@ mod tests {
             cand.token_count.min(existing.token_count),
             cand.token_count.max(existing.token_count),
         );
-        // The pair sits where the gates disagree: outside a 0.70 ratio band, inside
+        // The pair sits where a ratio band and production disagree: outside 0.70, inside
         // production's gate, and anti-unification accepts it under this config.
         assert!(
-            f64::from(lo) / f64::from(hi) < cfg.thresholds.candidate_sim,
-            "pair is outside a candidate_sim ratio band: {lo} vs {hi}"
+            f64::from(lo) / f64::from(hi) < 0.70,
+            "pair is outside a 0.70 ratio band: {lo} vs {hi}"
         );
         assert!(
             reprise::matchtree::size_gate_passes(cand.token_count, existing.token_count, &cfg),

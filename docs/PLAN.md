@@ -295,8 +295,8 @@ min_unit_tokens        = 40    # post-normalization size floor
 min_seq_tokens         = 30    # sequence-tier maximal-repeat floor
 bag_min_subtree_tokens = 6     # subtree-hash-set floor; NOT a retrieval threshold (§5.5.2) —
                                #   the set is a persisted digest field only
-candidate_sim          = 0.70  # NOT read by the core (the bag-Jaccard layer it thresholded is
-                               #   gone, D48); still read by reprise-mcp as a size-compat ratio
+candidate_sim          = 0.70  # read by nothing (the bag-Jaccard layer it thresholded is
+                               #   gone, D48); dead-but-accepted
 hole_hash_min_cover    = 0.5   # template/pair fingerprint retrieval threshold
 histogram_min_votes    = 5     # offset-histogram diagonal acceptance
 max_divergence         = 0.15  # AU acceptance: (|σ1|+|σ2|)/(2|T|)

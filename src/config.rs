@@ -453,12 +453,9 @@ pub struct Thresholds {
     /// (`matchtree::bag_set`) consumed by the retrieval bake-off's comparison retrievers
     /// (`examples/bakeoff.rs`), not part of `UnitDigest`.
     pub bag_min_subtree_tokens: u32,
-    /// **Not a retrieval threshold, and not read by the core at all.**
-    ///
-    /// It is live only because `reprise-mcp` reuses the value as a **size-compatibility
-    /// ratio** in its own pre-AU prefilter (`size_compatible(a_tokens, b_tokens, ratio)`) —
-    /// a semantically unrelated use that happens to want a number near 0.70. That coupling
-    /// is accidental: MCP should own its own key, and this one should then go.
+    /// **Dead-but-accepted: read by nothing.** Not a retrieval threshold (the bag-Jaccard
+    /// layer it thresholded is gone, D48), and not a size gate: `reprise-mcp`'s pre-AU
+    /// prefilter is production's `matchtree::size_gate_passes`, driven by `max_divergence`.
     pub candidate_sim: f64,
     pub hole_hash_min_cover: f64,
     /// Near-tier offset-histogram vote floor, for every language: 4, calibrated on the compact
