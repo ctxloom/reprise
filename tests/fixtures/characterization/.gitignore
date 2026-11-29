@@ -1,0 +1,2 @@
+# Written beside a snapshot on mismatch, for a reviewable diff (tests/characterization.rs).
+*.actual
