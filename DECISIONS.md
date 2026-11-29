@@ -2642,23 +2642,56 @@ change is unmeasured on a real Kotlin corpus.
 ## D85 — Mutation testing runs on cherenkov; kill rates are over the mutants it can judge (2026-11-28)
 
 **Decision.** reprise mutation-tests its own test suite with cherenkov (`just mutants GLOB`, which
-runs `cherenkov run . -f GLOB --verdicts .cherenkov/verdicts/<glob>.jsonl`). cherenkov builds the
-test binaries once and applies each mutant under gdb, writing no source file. So the recipe runs in
-the checkout itself. The throwaway git worktree, its start-of-run cleanup, the serial-only rule and
-the "uncommitted tests are invisible" trap all go with the recipe that needed them.
-`.cargo/mutants.toml` (cherenkov reads cargo-mutants' file and keys) holds the scope:
-`additional_cargo_args = ["--lib"]`, so mutants are judged by the library's 550 unit tests (inline
-`#[cfg(test)]` modules and the sibling `*.test.rs` files), as the cargo-mutants recipe's `-- --lib`
-did. `exclude_globs` keeps cherenkov's Python and Go discovery off `benches/`, `examples/`, `tests/`
-and `target/`. Unscoped, it plans `breadth` mutants on fixture scripts and on a jemalloc build
-script inside `target/`.
+runs `cherenkov run . -f GLOB --jobs ${MUTANTS_JOBS:-2} --store .cherenkov/store/runs.sqlite
+--verdicts .cherenkov/verdicts/<glob>.jsonl`). cherenkov builds the test binaries once and applies
+each mutant under gdb, writing no source file. So the recipe runs in the checkout itself, and
+uncommitted tests count. `.cargo/mutants.toml` (cherenkov reads cargo-mutants' file and keys) holds
+the scope: `test_workspace = true`, so a mutant is judged by every test of the workspace — the
+library's unit tests (inline `#[cfg(test)]` modules and the sibling `*.test.rs` files), the
+integration tests in `tests/`, and the `crates/` packages' tests. `exclude_globs` keeps cherenkov's
+Python and Go discovery off `benches/`, `examples/`, `tests/` and `target/`. Unscoped, it plans
+`breadth` mutants on fixture scripts and on a jemalloc build script inside `target/`.
+
+**Why the whole workspace (measured on `src/cache.rs`, 38 mutants, at `6a45f87`).** Judged by the
+library's unit tests alone (`--lib`), the module read 18 killed, 2 survived, 16 not-called and
+2 unviable: `evict_stale` is called only from `tests/cache_eviction.rs`, so all 16 of its mutants
+went unjudged, and the two survivors (`cache_dir → Default`, `store`'s `ignore.exists()` negated)
+are killed by `tests/cache_eviction.rs` and `tests/phase2.rs`. Judged by the workspace: 32 killed,
+0 survived, 0 not-called, 2 unviable, 4 unsupported. The cost is memory and the recording phase:
+the workspace run's cgroup peaked at 14.97 and 15.41 GB in two runs (anon 14.7 GB) against the
+library-only run's 1.40 GB, all at `--jobs 2`, and took 996 and 1222 s against 424 s (interleaved
+workspace/library/workspace, at 1-minute load 101→45, 40→41 and 27→12 on 20 cores). The two
+workspace runs' verdicts are identical. Recording the workspace's test programs is 587 to 697 s of
+that, against 266 s for the library's. During recording cherenkov held 36 gdb sessions (6.7 GB
+resident) and 5.9 GB itself; while mutants ran, cherenkov held 7.6 GB. `--jobs` does not bound
+those sessions, so a one-module run already sits within 0.6 GB of a 16 GB cap. A whole-crate pass
+(5061 mutants) at `--jobs 2` is estimated, not measured, at 14 to 18 hours on this machine under
+load (10 to 13 s a mutant here), and is not expected to fit in 16 GB if cherenkov's own memory
+grows with the plan.
+
+**Writes into the checkout.** A mutant of path-building code makes tests write relative to the
+checkout: `cache_dir → Default` puts cache entries and a generation directory at the repository
+root, and a reprise-mcp test under a mutated path wrote cache files into `crates/reprise-mcp/`.
+cherenkov names every path a run wrote (`the run wrote to the checkout`) and removes nothing, so
+`git status` after a run, and delete what is not a verdict file.
+
+**`--jobs` is bounded.** A whole-crate run at `--jobs 4` was OOM-killed inside a 16 GB cap.
+`MUTANTS_JOBS` defaults to 2. It bounds the workers, not the per-program gdb sessions above.
+
+**No `skip_test`.** The workspace's unmutated tests all pass under the debugger, wall-clock
+assertions included. The only baseline failures are the two wave-1 corpus tests
+(`wave1_corpus_extracts_without_panicking_and_finds_{cohesion,import}_data`), which fail in a
+checkout without the `benches/corpus` submodules under plain `cargo test` too. They are not
+committed as skips; in such a checkout pass `--skip-test NAME` for each.
 
 **Verdicts are committed, one file per glob.** A verdict file holds one line per mutant, sorted by
 id, with no time or run id, so a test change that kills or loses a mutant is one line of diff. That
 makes it the durable record that the July logs under `~/.cache` never were. The file is per glob
 because each run rewrites its file whole, and reprise measures module by module. The run store
-(`.cherenkov/store/`) is cherenkov's resume state. cherenkov writes a `*` `.gitignore` into it
-itself, so reprise's `.gitignore` needs no entry.
+(`.cherenkov/store/runs.sqlite`) is cherenkov's resume state: a killed run is carried on by the next
+`just mutants` of the same GLOB, which does not rerun the mutants already decided. cherenkov writes a
+`.gitignore` into the store only when it picks the path itself, and the recipe names it, so
+reprise's `.gitignore` lists `/.cherenkov/store/`.
 
 **`mutants::skip` (verified, not assumed).** reprise has no skip attribute. Every `mutants::skip`
 in the tree is a string inside a clone-detection test fixture. cherenkov's planner honours
@@ -2668,7 +2701,8 @@ scratch crate: `#[cfg_attr(mutants, mutants::skip)]` with
 `[lints.rust] unexpected_cfgs = { check-cfg = ['cfg(mutants)'] }` compiles and is skipped. That is
 the spelling to use when the first exemption is wanted; it needs no dependency.
 
-**The dogfood comparison** (`21c8614`, the D55 and D62 modules; record and raw events in the
+**The dogfood comparison** (`21c8614`, the D55 and D62 modules, judged by the library's unit tests
+alone, as both tools were configured then; record and raw events in the
 batch's `out-cherenkov/`, `2026-11-28-reprise-metrics.md`):
 - Same mutants: cherenkov's plan and `cargo mutants --list` match **422 of 422** across the
   eleven files, none on one side only.
