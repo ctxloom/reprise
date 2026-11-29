@@ -117,50 +117,27 @@ install-static: build-static
     install -m 0755 target/x86_64-unknown-linux-musl/release/reprise "${CARGO_HOME:-$HOME/.cargo}/bin/reprise"
     @echo "Installed musl-static reprise to ${CARGO_HOME:-$HOME/.cargo}/bin/reprise"
 
-# Mutation-test one metrics module (cargo-mutants). Coverage says a line ran;
-# mutation says a test would have noticed if it were wrong — which is the only
-# thing that separates a real assertion from a plausible-looking one.
+# Coverage says a line ran; mutation says a test would have noticed if it were
+# wrong, which is the only thing that separates a real assertion from a
+# plausible-looking one.
 #
-# Runs `--in-place` inside a disposable detached worktree, per CLAUDE.md. That
-# worktree shares .git and holds only source, so cargo-mutants mutates it
-# directly instead of copying the whole target tree per job — the copying
-# variant filled a tmpfs and took unrelated tooling down with it.
+# cherenkov builds the test binaries once and applies each mutant under gdb,
+# so it writes no source file: it runs in this checkout, and uncommitted tests
+# count. .cargo/mutants.toml scopes it (the library's unit tests; no fixtures).
+# Extra ARGS go to `cherenkov run` (`--test NAME`, `--in-diff FILE`, `--format json`).
 #
-# ONE module per invocation, on purpose: the whole metrics set exceeds the
-# harness's background-command duration limit, and a killed combined run yields
-# no number at all — per-module runs each leave a result behind.
+# Verdicts go to .cherenkov/verdicts/<glob>.jsonl, one file per glob, committed:
+# one sorted line per mutant with no time or run id, so a test change that
+# kills or loses a mutant shows as that line in the diff. The run store
+# (.cherenkov/store/) is cherenkov's own, git-ignored, and resumes a killed run.
 #
-# Cleanup runs at START, not only in a trap. A trap does not run on SIGKILL
-# (the same reason `reprise check` must not rely on Drop to remove its state),
-# and a killed run leaves the scratch worktree behind, which made the NEXT run
-# fail with "already exists" rather than simply reusing it.
-#
-# The scratch worktree lives under $HOME, NOT /tmp. /tmp here is a 16G tmpfs
-# with only a few GB free; a full target build in the worktree (~6G) overflows
-# it as "No space left on device". $HOME is a real 588G disk. Override the base
-# with REPRISE_MUTANTS_DIR if $HOME is ever the constrained one.
-# TWO failure modes worth knowing, both silent:
-#  1. The scratch worktree is built from HEAD, so UNCOMMITTED tests are invisible
-#     here. Adding tests and re-running without committing reports the SAME score,
-#     which reads as "my tests killed nothing" rather than "cargo never saw them".
-#  2. Two of these must not run concurrently: each does `git worktree prune`, which
-#     can remove the other's in-use worktree and kill it mid-run. Run them serially.
-mutants-metrics module:
+# Mutation-test reprise's tests (cherenkov) on the files GLOB matches: `just mutants src/metrics/graph.rs`
+mutants glob *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    slug="{{ replace(module, "/", "-") }}"
-    base="${REPRISE_MUTANTS_DIR:-${HOME}/.cache/reprise-mutants-worktrees}"
-    mkdir -p "$base"
-    tree="${base}/${slug}"
-    log="${HOME}/.cache/reprise-mutants-${slug}.log"
-    mkdir -p "$(dirname "$log")"
-    git worktree remove --force "$tree" 2>/dev/null || true
-    rm -rf "$tree"
-    git worktree prune
-    git worktree add --detach --force "$tree" HEAD
-    trap 'git worktree remove --force "$tree" 2>/dev/null || true; rm -rf "$tree"' EXIT
-    cargo mutants -d "$tree" --in-place --timeout 120 -f "{{ module }}" -- --lib 2>&1 | tee "$log"
-    echo "log: $log"
+    slug="{{ replace(replace(replace(glob, "/", "-"), "*", "_"), "{", "_") }}"
+    mkdir -p .cherenkov/verdicts
+    cherenkov run . -f "{{ glob }}" --verdicts ".cherenkov/verdicts/${slug}.jsonl" {{ args }}
 
 # S0.2/S0.3 measurement harness (gates WP6). Needs a FULL-HISTORY clone
 # outside the repo (the corpus submodules are shallow by design). Reports

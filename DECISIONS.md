@@ -2638,3 +2638,63 @@ profiles (`c_historical_policy.rs`, the historical wild snapshot and fingerprint
 
 **Limits.** No TS/Kotlin label set exists, so their gates are recall only. The Kotlin api-tier
 change is unmeasured on a real Kotlin corpus.
+
+## D85 — Mutation testing runs on cherenkov; kill rates are over the mutants it can judge (2026-11-28)
+
+**Decision.** reprise mutation-tests its own test suite with cherenkov (`just mutants GLOB`, which
+runs `cherenkov run . -f GLOB --verdicts .cherenkov/verdicts/<glob>.jsonl`). cherenkov builds the
+test binaries once and applies each mutant under gdb, writing no source file. So the recipe runs in
+the checkout itself. The throwaway git worktree, its start-of-run cleanup, the serial-only rule and
+the "uncommitted tests are invisible" trap all go with the recipe that needed them.
+`.cargo/mutants.toml` (cherenkov reads cargo-mutants' file and keys) holds the scope:
+`additional_cargo_args = ["--lib"]`, so mutants are judged by the library's 550 unit tests (inline
+`#[cfg(test)]` modules and the sibling `*.test.rs` files), as the cargo-mutants recipe's `-- --lib`
+did. `exclude_globs` keeps cherenkov's Python and Go discovery off `benches/`, `examples/`, `tests/`
+and `target/`. Unscoped, it plans `breadth` mutants on fixture scripts and on a jemalloc build
+script inside `target/`.
+
+**Verdicts are committed, one file per glob.** A verdict file holds one line per mutant, sorted by
+id, with no time or run id, so a test change that kills or loses a mutant is one line of diff. That
+makes it the durable record that the July logs under `~/.cache` never were. The file is per glob
+because each run rewrites its file whole, and reprise measures module by module. The run store
+(`.cherenkov/store/`) is cherenkov's resume state. cherenkov writes a `*` `.gitignore` into it
+itself, so reprise's `.gitignore` needs no entry.
+
+**`mutants::skip` (verified, not assumed).** reprise has no skip attribute. Every `mutants::skip`
+in the tree is a string inside a clone-detection test fixture. cherenkov's planner honours
+`#[mutants::skip]` and a `cfg_attr` naming it. Without the `mutants` crate,
+`#[cfg_attr(test, mutants::skip)]` does not compile under `cargo test` (E0433). Checked on a
+scratch crate: `#[cfg_attr(mutants, mutants::skip)]` with
+`[lints.rust] unexpected_cfgs = { check-cfg = ['cfg(mutants)'] }` compiles and is skipped. That is
+the spelling to use when the first exemption is wanted; it needs no dependency.
+
+**The dogfood comparison** (`21c8614`, the D55 and D62 modules; record and raw events in the
+batch's `out-cherenkov/`, `2026-11-28-reprise-metrics.md`):
+- Same mutants: cherenkov's plan and `cargo mutants --list` match **422 of 422** across the
+  eleven files, none on one side only.
+- Same verdicts where both ran: on `cohesion.rs`, cargo-mutants at this commit gave 12 caught,
+  1 missed and 1 unviable (as in D55). cherenkov killed the same 11 of them and gave the same
+  unviable. **No mutant that cargo-mutants caught does cherenkov report survived, and none the
+  other way round.** cherenkov's five survivors over all eleven files are exactly D55's and D62's
+  recorded ones: the `graph.rs:275`/`:286` pair, the `cochange.rs:211` `hops > 64` pair, and
+  `layers_report.rs:168`'s constant. cherenkov reports no new survivor.
+- **What changes in a kill rate.** cherenkov judged 310 of the 422 mutants. Another 28 are
+  unviable, and **84 (20%) are `unsupported`**: no patch rule, the debugger cannot apply the
+  operator, or no breakpoint site. Those are mostly arithmetic, logical and struct-field operators.
+  An unsupported mutant has no verdict, so a cherenkov kill rate is over fewer mutants than D55's
+  and D62's. `cohesion.rs` reads 100% where D55 read 92.3%. Its one survivor, the equivalent
+  `(i + 1)..n → (i * 1)..n`, is unsupported, and so is the same site's `+ → -`, which
+  cargo-mutants catches. A cherenkov kill rate is therefore stated with its unsupported count,
+  never alone. Per-module figures: killed+timeout/judged is 305/310 (98.4%).
+- Determinism: `cohesion.rs`'s verdict lines from a 17-worker run over all eleven files and from a
+  separate 4-worker `just mutants` run are byte-identical.
+- Time is **not** measured cleanly. The machine's load average was 59 to about 300 on 20 cores,
+  most of it other sessions. On `cohesion.rs` the warm recipe run took 292 s against
+  cargo-mutants' 650 s, or 483 s without cargo-mutants' cold baseline build. cherenkov's cost is
+  dominated by a fixed 186 to 496 s for recording the 550 unit tests under gdb, so a small module
+  gains little. The whole metrics set (422 mutants) ran in one 2867 s cherenkov run at peak load.
+  A like-for-like timing needs a quiet machine.
+
+**Limits.** The agreement is per mutant on one file (14 mutants). The other ten are compared with
+D55's and D62's written survivor lists, which are from older code. cargo-mutants' verdicts on the
+84 unsupported mutants at this commit are unknown outside `cohesion.rs`.
