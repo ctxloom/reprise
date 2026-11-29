@@ -122,7 +122,7 @@ are edit-fragile so genuine near-clones themselves have low whole-unit coverage.
 REFUTED below** — it was a broken/incomplete measurement, not a real property.)
 
 **Method — a fidelity-proven reconstruction, not an offline probe.** A throwaway harness
-(`examples/lm_validate.rs`) reconstructs the `src/matchtree.rs` landmark path **verbatim** (rep build,
+(`examples/lm_validate.rs`, deleted once this question was answered; it is in git history) reconstructs the `src/matchtree.rs` landmark path **verbatim** (rep build,
 rare-peak `df≤rare_cap` selection, FAN_OUT=3 landmark triples, `df_cap=50` candidate formation) over a
 REAL corpus extracted by the shipping `unit::extract_file_units` (IR normalizer, default config), and
 labels each landmark-candidate pair by the **real** verification chain — the verbatim
@@ -216,9 +216,10 @@ circular). This bake-off answers the open question with data: **does landmark MI
 different retriever would catch, and could a canonical scheme match its recall at lower flood/cost?**
 
 **Method — one substrate, four retrievers, an oracle independent of any of them.** A new harness
-(`examples/bakeoff.rs`) generalizes `lm_validate.rs`: the rep/feature substrate, the landmark
-reconstruction, and the trusted `size_gate → offset_histogram → anti_unify` verify chain are reused
-**verbatim**, behind a swappable `candidates(reps) → pairs` slot. Four retrievers run on the **same IR
+(`examples/bakeoff.rs`) generalizes `lm_validate.rs`: one rep/feature substrate and one trusted verify
+chain behind a swappable `candidates(reps) → pairs` slot. The substrate is the production
+`matchtree::build_reps`, and the verify chain is the production `matchtree::size_gate_passes →
+verify_pair → is_accepted` (the shipping `retrieval.filters` cascade, then anti_unify). Four retrievers run on the **same IR
 subtree bag** (slices documented in-file so a difference reflects the *scheme*, not the features):
 
 1. **reprise-landmark** — incumbent: rare-peak constellation triples (matchtree.rs verbatim).

@@ -87,8 +87,8 @@ bench-mutations-historical:
 # by a retriever-independent oracle (verify-on-union ACCEPT + synthetic mutants).
 # Fidelity is automatic: the incumbent IS the production code, not a reconstruction,
 # and the oracle verifies through the shipping `matchtree::verify_pair` cascade.
-# Pass one root as an extra arg (default: src). Mirrors `just bench-mutations`.
-bench-retrieval *ROOT:
+# Pass one root (default: src). Mirrors `just bench-mutations`.
+bench-retrieval ROOT="src":
     cargo run --release --example bakeoff -- {{ROOT}}
 
 # Fetch the opt-in real-world benchmark corpus (benches/corpus submodules,
