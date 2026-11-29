@@ -4,7 +4,7 @@ reprise is a buildless, tree-sitter-based code-clone detector. The design corpus
 `docs/` — start with `docs/PLAN.md` (the spec), `docs/SIMILARITY-IR.md` (the IR that unifies
 the frontends), `DECISIONS.md` (the decision log), and `docs/universal-ir-trap.md` (the
 failure modes this project is defined against). Build, test, and lint go through `just`
-(`just test`, `just lint`, `just fmt`, `just bench-mutations`, `just bench-mutations-ir`) —
+(`just test`, `just lint`, `just fmt`, `just bench-mutations`, `just mutants GLOB`) —
 an `ltk` hook redirects raw `cargo`.
 
 ## Instrument first. Understand. Then change.
