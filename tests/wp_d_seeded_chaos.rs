@@ -56,9 +56,8 @@ fn strip_volatile(report: &mut reprise::ScanReport) {
     report.stats.cache_hits = 0;
     report.stats.cache_misses = 0;
     report.stats.memory_peak_bytes = 0;
-    for read in &mut report.stats.memory_gate_reads {
-        read.rss_bytes = 0;
-    }
+    // Which boundaries tripped is the gate state itself, which this test varies.
+    report.stats.memory_gate_reads.clear();
     report.stats.memory_extract_peak_bytes = 0;
     report.stats.memory_budget_bytes = 0;
     report.stats.memory_gate_tripped = false;
