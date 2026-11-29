@@ -14,10 +14,10 @@ g4 tier=exact-normalized fp=3bc1782f71de90c0ec5c4c771407f9c4 tokens=49 value=49.
 g5 tier=exact-normalized fp=ebfb0748b4bb555117a070799d9de169 tokens=43 value=43.0 div=0.0 note=None chain=None template_hash=None
   member w4_serde_end/a.rs:end span=(5, 17) lang=rust degraded=false
   member w4_serde_end/a.rs:end span=(24, 36) lang=rust degraded=false
-g6 tier=exact-normalized fp=e4d909fce7f8a11c8de99e2fb0b1f3e0 tokens=39 value=39.0 div=0.0 note=None chain=None template_hash=None
+g6 tier=exact-normalized fp=bd635698cdf4bc2003495f7c84ae686e tokens=39 value=39.0 div=0.0 note=None chain=None template_hash=None
   member w2_ripgrep_bytecount/a.rs:byte_count span=(2, 7) lang=rust degraded=false
   member w2_ripgrep_bytecount/a.rs:byte_count span=(11, 16) lang=rust degraded=false
-g7 tier=internal-repeat fp=86313e615511613bdffc1ab90c7900b6 tokens=19 value=38.0 div=0.0 note=None chain=None template_hash=None
+g7 tier=internal-repeat fp=94c61c412adf655765c0202d31bdfc5e tokens=19 value=38.0 div=0.0 note=None chain=None template_hash=None
   member w9_ripgrep_cpufeatures/a.rs:runtime_cpu_features span=(6, 13) lang=rust degraded=false
 g8 tier=near-normalized fp=019a86b0ef1c62405424baa0e7b931fe tokens=34 value=34.0 div=0.058823529411764705 note=None chain=None template_hash=Some(1976688396362393903)
   member w6_flask_maxprops/a.py:max_content_length span=(3, 29) lang=python degraded=false
@@ -31,8 +31,8 @@ g9 tier=near-normalized fp=7b6323c1d0de1b25ff60a4deaf908419 tokens=33 value=33.0
 == unit_index (23) ==
 w1_gin_marshalxml/a.go:MarshalXML span=(7, 26) fp=9913a7c2997a683353d6cf7b5b3f970f accept_drift=false
 w1_gin_marshalxml/b.go:MarshalXML span=(7, 26) fp=9913a7c2997a683353d6cf7b5b3f970f accept_drift=false
-w2_ripgrep_bytecount/a.rs:byte_count span=(2, 7) fp=e4d909fce7f8a11c8de99e2fb0b1f3e0 accept_drift=false
-w2_ripgrep_bytecount/a.rs:byte_count span=(11, 16) fp=e4d909fce7f8a11c8de99e2fb0b1f3e0 accept_drift=false
+w2_ripgrep_bytecount/a.rs:byte_count span=(2, 7) fp=bd635698cdf4bc2003495f7c84ae686e accept_drift=false
+w2_ripgrep_bytecount/a.rs:byte_count span=(11, 16) fp=bd635698cdf4bc2003495f7c84ae686e accept_drift=false
 w3_ripgrep_sort/a.rs:update span=(2, 16) fp=0302d379acc13bf95324ae72fd9adfa0 accept_drift=false
 w3_ripgrep_sort/a.rs:update span=(20, 34) fp=0302d379acc13bf95324ae72fd9adfa0 accept_drift=false
 w4_serde_end/a.rs:end span=(5, 17) fp=ebfb0748b4bb555117a070799d9de169 accept_drift=false
@@ -47,7 +47,7 @@ w8_ripgrep_convert/a.rs:str span=(6, 11) fp=6847017b5fe0efa1a4f4380f514b2fa5 acc
 w8_ripgrep_convert/a.rs:string span=(13, 18) fp=16f65687941a7cf85cf443f13e11178d accept_drift=false
 w8_ripgrep_convert/a.rs:usize span=(20, 22) fp=8562acbaa3f12ca44e4398128116f355 accept_drift=false
 w8_ripgrep_convert/a.rs:u64 span=(24, 26) fp=8562acbaa3f12ca44e4398128116f355 accept_drift=false
-w9_ripgrep_cpufeatures/a.rs:runtime_cpu_features span=(1, 34) fp=b24fbfe96a5193cddbdb4f39044a36a6 accept_drift=false
+w9_ripgrep_cpufeatures/a.rs:runtime_cpu_features span=(1, 34) fp=1f291fe7a66e1b99a239b4d1622886ea accept_drift=false
 wc1_ext4_extspaceroot/a.c:ext4_ext_space_root span=(1, 13) fp=3bc1782f71de90c0ec5c4c771407f9c4 accept_drift=false
 wc1_ext4_extspaceroot/a.c:ext4_ext_space_root_idx span=(15, 27) fp=3bc1782f71de90c0ec5c4c771407f9c4 accept_drift=false
 wc2_ext4_mbbits/a.c:mb_clear_bits span=(1, 17) fp=45f52fc08de0ac51a7ab084ad9670f28 accept_drift=false

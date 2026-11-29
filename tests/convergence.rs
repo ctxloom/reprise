@@ -683,3 +683,91 @@ fn python_pure_atomic_guard_merges_with_flat_and_ir() {
         "a merged pure-atomic Rust guard nest must converge with the flat `&&`",
     );
 }
+
+// ---------- Locals are numbered per BINDING, not per name (D87) ----------
+//
+// A shadowing rebinding (`let text = …; let text = text.join(…)`) and a fresh name
+// (`let block = …; let text = block.join(…)`) are the same code up to alpha-renaming: each
+// binding gets its own positional local, and a use reads the binding in force. Numbering by
+// NAME gave the shadowed `text` and the original one index, so the two spellings had
+// different canonical forms (and an anti-unifier could not tell the consistent rename apart
+// from a swap). Real-world variance: the two `message_vars` below are ctxloom's
+// `deps-application`/`library` `error.test.rs` copies (328f9f3), verbatim.
+
+const RS_SHADOWED: &str = r#"
+fn message_vars(id: &str) -> Option<BTreeSet<String>> {
+    let mut lines = EN_US
+        .1
+        .lines()
+        .skip_while(|l| !l.starts_with(&format!("{id} =")));
+    let first = lines.next()?;
+    let rest = lines.take_while(|l| l.starts_with(' ') || l.is_empty());
+    let text: Vec<&str> = std::iter::once(first).chain(rest).collect();
+    let text = text.join("\n");
+    let mut found = BTreeSet::new();
+    let mut tail = text.as_str();
+    while let Some(at) = tail.find('$') {
+        let name: String = tail[at + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if !name.is_empty() {
+            found.insert(name);
+        }
+        tail = &tail[at + 1..];
+    }
+    Some(found)
+}
+"#;
+
+#[test]
+fn rust_shadowed_rebinding_converges_with_a_fresh_name_ir() {
+    let fresh = RS_SHADOWED
+        .replace("let text: Vec<&str>", "let block: Vec<&str>")
+        .replace("let text = text.join", "let text = block.join");
+    assert_eq!(fp(RS_SHADOWED, Lang::Rust), fp(&fresh, Lang::Rust));
+}
+
+#[test]
+fn rust_shadowed_rebinding_reading_the_wrong_binding_stays_distinct_ir() {
+    // Precision: after `let text = text.join(…)`, reading the OLD binding is different code.
+    let a = "fn f(xs: &[&str]) -> usize { let t = xs.to_vec(); let t = t.join(\"\\n\"); g(t) }";
+    let b = "fn f(xs: &[&str]) -> usize { let t = xs.to_vec(); let u = t.join(\"\\n\"); g(t) }";
+    assert_ne!(fp(a, Lang::Rust), fp(b, Lang::Rust));
+}
+
+#[test]
+fn go_redeclared_err_converges_with_distinct_names_ir() {
+    // `:=` redeclaring `err` (Go reuses it) vs two names: the same def-use structure.
+    let a = "package p\nfunc f(p string) error {\n\tb, err := read(p)\n\tif err != nil {\n\t\treturn err\n\t}\n\tn, err := parse(b)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn use(n)\n}\n";
+    let b = "package p\nfunc f(p string) error {\n\tb, rerr := read(p)\n\tif rerr != nil {\n\t\treturn rerr\n\t}\n\tn, perr := parse(b)\n\tif perr != nil {\n\t\treturn perr\n\t}\n\treturn use(n)\n}\n";
+    assert_eq!(fp(a, Lang::Go), fp(b, Lang::Go));
+}
+
+#[test]
+fn python_rebinding_converges_with_a_fresh_name_ir() {
+    // A non-self-referential reassignment is a fresh binding (`@target`). (`data = parse(data)`
+    // reads its own target, so the self-reference rule makes it a mutation, `@place` — not a
+    // binding, and not converged with `data = parse(raw)`.)
+    let a = "def f(path, other):\n    data = read(path)\n    emit(data)\n    data = read(other)\n    return emit(data)\n";
+    let b = "def f(path, other):\n    data = read(path)\n    emit(data)\n    more = read(other)\n    return emit(more)\n";
+    assert_eq!(fp(a, Lang::Python), fp(b, Lang::Python));
+}
+
+#[test]
+fn python_rebinding_reading_the_old_value_stays_distinct_ir() {
+    let a = "def f(path):\n    raw = read(path)\n    data = parse(raw)\n    return emit(data)\n";
+    let b = "def f(path):\n    raw = read(path)\n    data = parse(raw)\n    return emit(raw)\n";
+    assert_ne!(fp(a, Lang::Python), fp(b, Lang::Python));
+}
+
+#[test]
+fn closure_param_does_not_capture_a_later_outer_use_ir() {
+    // A lambda's parameter is scoped to the lambda: an outer `x` read after it is the outer
+    // binding, so reusing the name inside the closure is a rename of a fresh one.
+    let a =
+        "fn f(x: i32, xs: &[i32]) -> i32 { let n = xs.iter().map(|x| x + 1).sum::<i32>(); n + x }";
+    let b =
+        "fn f(x: i32, xs: &[i32]) -> i32 { let n = xs.iter().map(|y| y + 1).sum::<i32>(); n + x }";
+    assert_eq!(fp(a, Lang::Rust), fp(b, Lang::Rust));
+}

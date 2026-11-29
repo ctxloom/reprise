@@ -14,7 +14,7 @@ use crate::ir::pass;
 use crate::ir::render::to_sexpr;
 use crate::ir::transform::{TransformKind, TransformLog, Witness};
 use crate::tree::NormNode;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 /// A described mutation. Loci are source byte spans, never child indices (indices
 /// shift under sibling removals/reorders — `docs/transform-seam.md` §6). Detectors
@@ -51,10 +51,11 @@ pub enum Edit {
     /// Remove a dead node (a redundant trailing `Continue` at a loop-body tail). Locus =
     /// the removed node; its subtree is materialized as the witness only when recording.
     DropDead { locus: (u32, u32) },
-    /// Relabel every `Raw` identifier whole-tree: a declared local becomes `Local(n)` by
-    /// the positional `map` (first occurrence), any other name becomes `External`. One
-    /// edit for the whole pass (positional / global — the D2 cascade); the map is both the
-    /// mutation input and the witness (position→original-name).
+    /// Relabel every `Raw` identifier whole-tree: each binding of a declared local becomes
+    /// `Local(n)` (positional, one index per binding — D87), any other name becomes
+    /// `External`. One edit for the whole pass (positional / global — the D2 cascade); the
+    /// map is the witness (index → original name; a rebound name appears once per binding),
+    /// and its names are the declared set the applier re-runs the binding walk over.
     AbstractIdents { map: Vec<(u32, Box<str>)> },
     /// Orient an ordered comparison to `<`/`<=` (Family A1): swap `left`/`right` and flip
     /// the operator (`>`→`<`, `>=`→`<=`). Bijective; the mutation is re-derived from the
@@ -426,9 +427,15 @@ fn apply_abstract_idents(
     let Some(Edit::AbstractIdents { map }) = edits.next() else {
         unreachable!("apply routed a non-AbstractIdents edit into apply_abstract_idents");
     };
-    let locals: HashMap<&str, u32> = map.iter().map(|(n, name)| (name.as_ref(), *n)).collect();
+    // The map's names are exactly the declared set (every declared name occurs, so it has a
+    // binding); re-running the binding walk reproduces the detector's indices.
+    let declared: HashSet<Box<str>> = map.iter().map(|(_, name)| name.clone()).collect();
     let mut node = node;
-    pass::relabel_from_map(&mut node, &locals, log.label_interner());
+    let names = pass::relabel_bindings(&mut node, &declared, log.label_interner());
+    debug_assert!(
+        names.iter().eq(map.iter().map(|(_, n)| n)),
+        "applier and detector numbered bindings differently"
+    );
     if log.enabled() {
         let span = node.span;
         let witness: Vec<String> = map.iter().map(|(n, name)| format!("v{n}={name}")).collect();

@@ -20,9 +20,9 @@ fn is_bind_field(field: Option<Field>) -> bool {
     matches!(field, Some(f) if f == field::id::PARAM || f == field::id::TARGET)
 }
 
-/// Spec §5.2.4 identifier abstraction as a detect/emit pass (D-IR-12): declared locals
-/// become positional `Local(n)` by first occurrence; every other name becomes `External`.
-/// Whole-tree and positional (the D2 cascade), so it is exactly ONE
+/// Spec §5.2.4 identifier abstraction as a detect/emit pass (D-IR-12): each BINDING of a
+/// declared local becomes a positional `Local(n)` (D87, see [`relabel_bindings`]); every other
+/// name becomes `External`. Whole-tree and positional (the D2 cascade), so it is exactly ONE
 /// [`AbstractIdents`](Edit::AbstractIdents) edit carrying the local map, from which
 /// [`crate::ir::edit::apply`] relabels deterministically — an immutable tree in, so the
 /// abstraction cannot happen without its event. Binding position is a field in the
@@ -34,16 +34,17 @@ pub fn detect_abstract_idents(root: &NormNode) -> Vec<Edit> {
     }
     let mut declared = HashSet::new();
     collect_declared(root, &mut declared);
-    // Compute the first-occurrence local order via the historical relabel walk on a
-    // throwaway clone — the same traversal the applier uses, so the indices agree.
-    let mut order: HashMap<Box<str>, u32> = HashMap::new();
-    // Throwaway interner: `relabel`'s output tree here is discarded (only `order`, the
-    // name→index map, survives into the `Edit`), so it needs no connection to any real
-    // scan's `LabelInterner` — see the interning preamble.
+    // The binding walk on a throwaway clone — the same walk the applier runs, so the indices
+    // agree. Throwaway interner: the clone is discarded (only the index → name witness
+    // survives into the `Edit`), so it needs no connection to any real scan's
+    // `LabelInterner` — see the interning preamble.
     let scratch_interner = crate::intern::LabelInterner::new();
-    relabel(&mut root.clone(), &declared, &mut order, &scratch_interner);
-    let mut map: Vec<(u32, Box<str>)> = order.into_iter().map(|(name, n)| (n, name)).collect();
-    map.sort_unstable_by_key(|&(n, _)| n);
+    let names = relabel_bindings(&mut root.clone(), &declared, &scratch_interner);
+    let map = names
+        .into_iter()
+        .enumerate()
+        .map(|(n, name)| (n as u32, name))
+        .collect();
     vec![Edit::AbstractIdents { map }]
 }
 
@@ -52,7 +53,7 @@ pub fn detect_abstract_idents(root: &NormNode) -> Vec<Edit> {
 /// recording path. Not itself a mutator — it routes through [`crate::ir::edit::apply`].
 ///
 /// Takes the scan's `LabelInterner` (interning-id-conversion WP): [`apply_abstract_idents`]
-/// (via [`relabel_from_map`]) mints a FRESH `Label::External` for every non-declared name,
+/// (via [`relabel_bindings`]) mints a FRESH `Label::External` for every non-declared name,
 /// through whatever interner the disabled sink carries. A `TransformLog::disabled()` built
 /// with its OWN throwaway interner (the pre-WP shape of this wrapper) would mint those
 /// externals into an interner the CALLER has no handle to — any later resolve of the
@@ -87,47 +88,124 @@ fn collect_declared(node: &NormNode, out: &mut HashSet<Box<str>>) {
     }
 }
 
-fn relabel(
+/// The relabel both [`detect_abstract_idents`] and [`crate::ir::edit::apply`] perform: every
+/// `Raw` `Var` named in `declared` becomes the positional `Local` of the BINDING it refers to,
+/// every other `Raw` `Var` becomes `External`. Returns the index → name witness (a name
+/// appears once per binding).
+///
+/// Locals are numbered per binding, not per name (D87), so a shadowing rebinding
+/// (`let text = …; let text = text.join(…)`) is alpha-equivalent to a fresh name
+/// (`let block = …; let text = block.join(…)`). Purely syntactic, from the binding fields
+/// every IR frontend already emits — one pre-order walk with a `name → binding` environment:
+/// - a `@target`/`@param` `Var` starts a new binding (fresh index). Exception: a name's FIRST
+///   binding takes the index of any earlier unbound use of it, so a name bound once is numbered
+///   exactly by first occurrence, as before.
+/// - an `Assign`'s target bindings take effect after the `Assign`: its value reads the OLD
+///   bindings (`let x = x + 1`; `a, b = X, Y` evaluates `X, Y` first).
+/// - a `Lambda` is a scope: bindings made inside it end with it.
+/// - a use reads the binding in force; with none, the name's first (pending) index.
+///
+/// Lexical block scope is NOT modelled (Python has none, so it would be a per-language rule):
+/// after `{ let x = …; }`, a later `x` reads the inner binding. Deterministic on both sides of a
+/// comparison; it costs only when exactly one side shadows inside a nested block.
+pub(crate) fn relabel_bindings(
     node: &mut NormNode,
     declared: &HashSet<Box<str>>,
-    order: &mut HashMap<Box<str>, u32>,
     label_interner: &std::sync::Arc<crate::intern::LabelInterner>,
-) {
-    if node.kind == kind::id::VAR
-        && let Some(Label::Raw(t)) = node.label.clone()
-    {
-        node.label = Some(if declared.contains(&t) {
-            let next = order.len() as u32;
-            Label::Local(*order.entry(t).or_insert(next))
-        } else {
-            Label::External(label_interner.intern(&t))
-        });
+) -> Vec<Box<str>> {
+    struct Walk<'a> {
+        declared: &'a HashSet<Box<str>>,
+        li: &'a std::sync::Arc<crate::intern::LabelInterner>,
+        /// Index → name, one entry per binding (the witness).
+        names: Vec<Box<str>>,
+        /// The binding in force for each name.
+        env: HashMap<Box<str>, u32>,
+        /// Index of a name's uses before any binding of it.
+        pending: HashMap<Box<str>, u32>,
+        /// Names whose first binding has been seen.
+        bound: HashSet<Box<str>>,
     }
-    for c in &mut node.children {
-        relabel(c, declared, order, label_interner);
+    impl Walk<'_> {
+        fn fresh(&mut self, name: &str) -> u32 {
+            self.names.push(name.into());
+            (self.names.len() - 1) as u32
+        }
+        fn bind(&mut self, name: &str) -> u32 {
+            if !self.bound.contains(name) {
+                self.bound.insert(name.into());
+                if let Some(&i) = self.pending.get(name) {
+                    return i;
+                }
+            }
+            self.fresh(name)
+        }
+        fn read(&mut self, name: &str) -> u32 {
+            if let Some(&i) = self.env.get(name).or_else(|| self.pending.get(name)) {
+                return i;
+            }
+            let i = self.fresh(name);
+            self.pending.insert(name.into(), i);
+            i
+        }
+        /// `defer`: collect bindings here instead of activating them (an `Assign` target).
+        fn walk(&mut self, node: &mut NormNode, mut defer: Option<&mut Vec<(Box<str>, u32)>>) {
+            if node.kind == kind::id::VAR
+                && let Some(Label::Raw(t)) = node.label.clone()
+            {
+                node.label = Some(if self.declared.contains(&t) {
+                    let i = if is_bind_field(node.field) {
+                        let i = self.bind(&t);
+                        match defer.as_deref_mut() {
+                            Some(d) => d.push((t, i)),
+                            None => {
+                                self.env.insert(t, i);
+                            }
+                        }
+                        i
+                    } else {
+                        self.read(&t)
+                    };
+                    Label::Local(i)
+                } else {
+                    Label::External(self.li.intern(&t))
+                });
+            }
+            if node.kind == kind::id::ASSIGN {
+                let mut made = Vec::new();
+                for c in &mut node.children {
+                    if c.field == Some(field::id::TARGET) {
+                        self.walk(c, Some(&mut made));
+                    } else {
+                        self.walk(c, None);
+                    }
+                }
+                match defer {
+                    Some(d) => d.extend(made),
+                    None => self.env.extend(made),
+                }
+            } else if node.kind == kind::id::LAMBDA {
+                let outer = self.env.clone();
+                for c in &mut node.children {
+                    self.walk(c, None);
+                }
+                self.env = outer;
+            } else {
+                for c in &mut node.children {
+                    self.walk(c, defer.as_deref_mut());
+                }
+            }
+        }
     }
-}
-
-/// The shared relabel [`crate::ir::edit::apply`] performs for an
-/// [`AbstractIdents`](Edit::AbstractIdents): a `Raw` `Var` named in `locals` becomes its
-/// positional `Local`, every other `Raw` `Var` becomes `External`. Reproduces [`relabel`]
-/// from the precomputed map (same indices), so the two paths agree byte-for-byte.
-pub(crate) fn relabel_from_map(
-    node: &mut NormNode,
-    locals: &HashMap<&str, u32>,
-    label_interner: &std::sync::Arc<crate::intern::LabelInterner>,
-) {
-    if node.kind == kind::id::VAR
-        && let Some(Label::Raw(t)) = node.label.clone()
-    {
-        node.label = Some(match locals.get(t.as_ref()) {
-            Some(&n) => Label::Local(n),
-            None => Label::External(label_interner.intern(&t)),
-        });
-    }
-    for c in &mut node.children {
-        relabel_from_map(c, locals, label_interner);
-    }
+    let mut w = Walk {
+        declared,
+        li: label_interner,
+        names: Vec::new(),
+        env: HashMap::new(),
+        pending: HashMap::new(),
+        bound: HashSet::new(),
+    };
+    w.walk(node, None);
+    w.names
 }
 
 /// Commutative operators (canonical IR spelling — both `&&` and Python `and`, etc.).

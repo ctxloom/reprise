@@ -73,7 +73,7 @@ fn fingerprint_snapshot_is_stable_ir() {
     let digest = fingerprint_digest(&dirs);
     assert_eq!(
         format!("{digest:032x}"),
-        "e2449b6ddedd9afaceeef9d3b8ac2787",
+        "6bc536d7608b61d6296010a6de8b6368",
         "ir-normalizer fingerprint digest drifted — the interning WP must not move any \
          fingerprint; if this fails after a change, that change broke the \
          byte-identical-fingerprints invariant, not this test"
