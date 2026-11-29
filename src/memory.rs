@@ -1,11 +1,17 @@
-//! Gate 2 — the post-extraction memory gate (memory architecture P2).
+//! Gate 2 — the memory gate (memory architecture P2).
 //!
-//! One decision, made once, at a phase boundary (right after extraction, before
-//! inline), by **reading this process's resident memory** and comparing it to the
-//! budget's hysteresis point. Under budget: trees stay resident, verify reads
-//! them directly, ZERO new work — the common case pays nothing. Over budget:
-//! `scan()` spills trees (and sequence streams) to the scan-scoped pack
-//! ([`crate::pack`]) and near-tier verify materializes pairs through the LRU.
+//! The gate **reads this process's resident memory** and compares it to the
+//! budget's hysteresis point, at three phase boundaries: during and at the end of
+//! extraction (the per-wave guard), after inline, and before the near-tier join
+//! (D92; each reading is reported in `stats.memory_gate_reads`). It only ever
+//! flips one way. Under budget at every reading: trees stay resident, verify reads
+//! them directly, ZERO new work — the common case pays nothing. Once over: `scan()`
+//! spills trees (and sequence streams) to the scan-scoped pack ([`crate::pack`]),
+//! near-tier verify materializes pairs through the LRU, and [`release_freed`]
+//! returns the freed pages to the OS so the spill lowers the RSS a cgroup kills on.
+//!
+//! One boundary is not enough: the extraction boundary sees 38% of redis's peak and
+//! 52% of fs's (D92); the rest lands in inline and the near-tier join.
 //!
 //! **The gate does not predict residency; it measures it.** It used to estimate
 //! from unit/token counts through a pinned phase-max model. That model was
@@ -52,6 +58,33 @@ pub const TRIP_FRACTION: f64 = 0.85;
 pub struct GateDecision {
     pub budget_bytes: u64,
     pub over: bool,
+}
+
+/// Where in the scan a gate reading was taken (D92). The gate is read at more than
+/// one boundary because the extraction boundary sees well under half the peak:
+/// measured, 259 of 681 MB at redis and 903 of 1732 MB at fs arrive before it, the
+/// rest in inline and the near-tier join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GateBoundary {
+    /// Every plain unit's tree exists; nothing has spilled unless the per-wave
+    /// guard engaged during extraction.
+    Extraction,
+    /// After inline: the variants exist, the spliced trees are gone.
+    PostInline,
+    /// After the exact tiers, before the near tier builds its landmark index and
+    /// join — the largest transient of a scan.
+    PreJoin,
+}
+
+/// One gate reading: the RSS it saw, and whether the gate was over budget once it
+/// had read. `tripped` stays true at every later boundary — the gate never
+/// un-spills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct GateRead {
+    pub boundary: GateBoundary,
+    pub rss_bytes: u64,
+    pub tripped: bool,
 }
 
 /// Whether `bytes` trips the gate against `budget`. A zero/absurd budget fails
@@ -286,13 +319,14 @@ pub(crate) fn force_override(cfg: &Config) -> Option<bool> {
     cfg.memory.force_gate.forced()
 }
 
-/// Gate 2, composed: called once at the extraction boundary, where every tree
-/// exists and nothing has spilled — so the reading [`over_budget`] takes is of
-/// exactly the residency the gate is deciding about.
+/// Gate 2's extraction-boundary decision, where every tree exists and nothing has
+/// spilled — so the reading [`over_budget`] takes is of exactly the residency the
+/// gate is deciding about.
 ///
 /// On `scan()`'s streaming path this decision is superseded by whether the
-/// per-wave guard actually engaged; it stands on its own only for the
-/// resident-out path (`corpus_units_from`), which never spills.
+/// per-wave guard actually engaged, and the gate is read again after inline and
+/// before the near-tier join (D92); it stands on its own only for the resident-out
+/// path (`corpus_units_from`), which never spills.
 pub fn decide(cfg: &Config) -> GateDecision {
     let budget_bytes = resolve_budget(&cfg.memory);
     GateDecision {

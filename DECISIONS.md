@@ -2853,3 +2853,59 @@ string a test or crate loads use real keys only, so none changed. Tests:
 `config::tests::{unknown_key_in_every_section_is_rejected_naming_it, typo_near_a_real_key_is_rejected,
 removed_keys_are_rejected, skipped_fields_are_not_keys_and_aliases_are, load_error_names_file_and_key}`
 and `tests/config_cli.rs` (exit 2 from all three subcommands).
+
+## D92 — The memory gate reads again after inline and before the join, and a spill returns its pages (2026-11-29)
+
+**Problem.** The gate read RSS at one boundary, extraction, and the extraction boundary sees well
+under half the peak: redis 259 of 681 MB (38%), fs 903 of 1732 MB (52%). The rest lands later,
+measured with a per-segment high-water trace: inline expand +200 MB at redis (every spliced tree
+resident at once in a corpus-wide `Vec<Expansion>`), and the near-tier join's hash-partition
+buffers +164 MB (`buf` 2.91M × 32 B, `events` 5.41M × 8 B). The join output (13 MB) is not the
+mass, and its owner-partition spill never engages at redis (`owner_parts` = 1). Forcing the
+gate to spill did not lower the peak either. The spill freed live bytes, but jemalloc keeps
+freed pages resident for its 10 s decay, so RSS, which the cgroup kills on, did not fall:
+extraction read 259 MB RSS against 152 MB live. Inside a 512 MiB cgroup, redis was OOM-killed
+(exit 137) under `auto` and under `always`. The user got no report.
+
+**Decision.** Three changes. All of them leave the output unchanged.
+- **Fused inline.** Expand and finish run in one parallel map (`inline_outcomes`), so each
+  spliced tree lives only from its own `expand_unit` to its own `finish_variant`.
+- **`memory::release_freed()`.** It sets every jemalloc arena's dirty and muzzy decay to 0
+  (`tikv-jemalloc-ctl` 0.7.0, gated to the same targets as the allocator). That purges what is
+  dirty now, and later frees then return their pages as they happen. The `arena.<i>.purge`
+  mallctl takes no value, and `tikv_jemalloc_ctl::raw` cannot express that: jemalloc rejects
+  its zero-length write with EPERM. It is called after every per-wave spill, after a re-read
+  spill, and at phase boundaries, **only while the gate is over**. A scan under budget keeps the
+  default decay and pays nothing.
+- **Re-reads.** `ScanSpill::reread` reads the gate again at `post-inline` and `pre-join`. If a
+  reading trips a gate that is still under, it creates the pack, spills every tree (plain and
+  variant) with index-aligned digests, and sets `gate.over`. The exact, near, sequence and api
+  tiers then run the over-gate path. `corpus_units_streaming` returns the live `ScanSpill`.
+- **Stats.** `stats.memory_gate_rss_bytes` is replaced by
+  `stats.memory_gate_reads: [{boundary: extraction|post-inline|pre-join, rss_bytes, tripped}]`.
+- **Deferred.** A budget-derived join partition target. It was not needed for a 512 MiB redis
+  scan to complete.
+
+**Measured** (release binary, redis, warm cache, each run in its own cgroup; artifacts in the
+`out-memory-gate-near` batch dir):
+
+| cap | 75a601e | fused inline only | D92 |
+|---|---|---|---|
+| 512M | OOM-killed 3/3 | OOM-killed 3/3 | completes 3/3, peak 374–376 MB |
+| 620M | OOM-killed 1/2 (peak 577 when it survives) | completes 2/2, peak 582–613 | completes 2/2, peak 435–451; extraction 245–256 MB (under), post-inline 437–453 (trips), pre-join 175–183 |
+| 1G / 4G | peak 655–666 MB | peak 614–671, median 631 | peak 623–635, gate never over (same as fused only) |
+
+Output is byte-identical to an uncapped scan in every completed run (md5 of the report without
+`stats`).
+
+**Tests.**
+- `fused_inline_tests::fused_inline_equals_expand_all_then_finish`: fused equals the two-phase
+  form, on reprise's own `src/`, because `benches/wild` inlines nothing.
+- `gate_reread_tests::a_late_reread_that_trips_spills_every_tree_with_aligned_digests`.
+- `tests/memory_release.rs`: red with a no-op body, 295 → 295 MB.
+- `tests/memory_gate.rs::forced_gate_scan_spills_and_reports_it` asserts all three readings.
+- `tests/memory_gate.rs::a_capped_redis_scan_completes_with_the_uncapped_report` is `#[ignore]`.
+  It needs systemd `--user`, the redis corpus and `--release`. It scans inside 512M and inside
+  4G, and asserts exit 0 and an identical report.
+
+The harness is `benches/memory-gate/capped-scan.sh` and `summ.sh`.

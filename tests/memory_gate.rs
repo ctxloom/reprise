@@ -133,10 +133,24 @@ fn forced_gate_scan_spills_and_reports_it() {
         "spilled trees must occupy pack bytes"
     );
     assert!(s.memory_budget_bytes > 0);
+    // Every boundary the gate reads at is reported, in scan order, with the RSS it
+    // acted on (D92) — the extraction boundary alone sees under half the peak.
+    use reprise::memory::GateBoundary;
+    let boundaries: Vec<GateBoundary> = s.memory_gate_reads.iter().map(|r| r.boundary).collect();
+    assert_eq!(
+        boundaries,
+        [
+            GateBoundary::Extraction,
+            GateBoundary::PostInline,
+            GateBoundary::PreJoin
+        ],
+        "the gate must report a reading at each boundary it reads"
+    );
     assert!(
-        s.memory_gate_rss_bytes > 0,
-        "the gate's own reading must be reported — it is now the decision input, \
-         not a model's output"
+        s.memory_gate_reads
+            .iter()
+            .all(|r| r.rss_bytes > 0 && r.tripped),
+        "every reading must carry the RSS it acted on, and a forced gate trips at all of them"
     );
 
     // Under-gate control: same corpus, defaults — nothing spills, and the
@@ -164,5 +178,85 @@ fn forced_gate_scan_spills_and_reports_it() {
         key(&report),
         key(&control),
         "the gate changed output — P2 violation"
+    );
+}
+
+/// THE correctness stake of the memory gate (D92): a scan in a container smaller
+/// than its peak must COMPLETE, with the same report, rather than be OOM-killed —
+/// an OOM-killed scan gives the user no report at all. redis peaks near 0.68 GB
+/// uncapped; inside a 512 MiB cgroup the extraction-boundary reading alone either
+/// misses the peak or trips a spill whose freed pages never leave RSS, and the scan
+/// died with exit 137 under both `auto` and `always` before D92.
+///
+/// Ignored by default: it needs a systemd user manager (`systemd-run --user`), the
+/// fetched redis corpus (`just corpus-fetch`), and the RELEASE binary (a debug
+/// build's footprint is not the shipped one). Run it with:
+///
+///   just corpus-fetch
+///   cargo test --release --test memory_gate -- --ignored a_capped_redis_scan
+///
+/// (or set `REPRISE_REDIS_CORPUS=<redis checkout>` instead of fetching).
+#[test]
+#[ignore = "needs systemd-run --user, the fetched benches/corpus/redis, and --release"]
+fn a_capped_redis_scan_completes_with_the_uncapped_report() {
+    use std::process::Command;
+    if cfg!(debug_assertions) {
+        panic!("run this with --release: the cap is sized against the shipped binary");
+    }
+    // `REPRISE_REDIS_CORPUS` points at a redis checkout elsewhere (a worktree whose
+    // submodules are not fetched).
+    let corpus = std::env::var_os("REPRISE_REDIS_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/corpus/redis"));
+    assert!(
+        corpus.join("src/server.c").exists(),
+        "redis corpus not fetched at {} — run `just corpus-fetch`",
+        corpus.display()
+    );
+    let bin = env!("CARGO_BIN_EXE_reprise");
+    let scan = |cap: &str| -> std::process::Output {
+        let mut cmd = Command::new("systemd-run");
+        cmd.args(["--user", "--scope", "-q"])
+            .arg(format!("-pMemoryMax={cap}"))
+            .arg("-pMemorySwapMax=0")
+            .arg(bin);
+        cmd.args(["scan", "--format", "json"]).arg(&corpus);
+        // A systemd user manager is reached through these; set them when the
+        // environment (an agent session, a CI shell) does not.
+        let uid = std::fs::read_to_string("/proc/self/loginuid").unwrap_or_default();
+        let uid = uid.trim();
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none() && !uid.is_empty() {
+            cmd.env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
+        }
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() && !uid.is_empty() {
+            cmd.env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path=/run/user/{uid}/bus"),
+            );
+        }
+        cmd.output().expect("launching the scan")
+    };
+    let stripped = |out: &std::process::Output| -> serde_json::Value {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("scan emits JSON");
+        v.as_object_mut().unwrap().remove("stats");
+        v
+    };
+
+    // "Uncapped" is 4 GiB — six times redis's peak, so nothing the gate does is
+    // engaged, while still inside a cgroup like every measurement scan (CLAUDE.md).
+    let uncapped = scan("4G");
+    assert!(uncapped.status.success(), "the uncapped scan failed");
+    let capped = scan("512M");
+    assert!(
+        capped.status.success(),
+        "the 512 MiB-capped redis scan did not complete ({:?}; 137 = OOM-killed). stderr: {}",
+        capped.status.code(),
+        String::from_utf8_lossy(&capped.stderr)
+    );
+    assert_eq!(
+        stripped(&capped),
+        stripped(&uncapped),
+        "the capped scan completed with a different report — the gate changed output"
     );
 }
