@@ -26,8 +26,8 @@
 use super::Lowering as L;
 use super::{
     Frontend, block_wrap, break_guard, is_true_literal, lit, lower_assign, lower_aug_assign,
-    lower_body, lower_source, lower_unary_positional, lower_unit, make_arm, make_index, native,
-    push_else_arm, span_of, text,
+    lower_body, lower_source, lower_unary_positional, lower_unit, make_arm, native, push_else_arm,
+    span_of, text,
 };
 use crate::ir::kind;
 use crate::ir::transform::{TransformKind, TransformLog, Witness};
@@ -57,9 +57,8 @@ pub(crate) struct C;
 /// **uniform** arm — a CST kind handled by a *shared* [`super`] helper — is data; C's
 /// **language-local** lowerings (`lower_function_c`, `lower_if_c`, `lower_while_c`,
 /// `lower_do_c`, `lower_for_c`, `lower_assignment_c`, `lower_update_c`, `lower_ternary_c`,
-/// `lower_number_c`) ride in the table as `Std` fn-pointers. Only the genuinely irreducible
-/// quirk the table can't express — `subscript_expression`'s inline `Index` construction —
-/// stays residue (see [`RESIDUE_KINDS`]).
+/// `lower_number_c`) ride in the table as `Std` fn-pointers. C has no residue arm (see
+/// [`RESIDUE_KINDS`] for the grammar kinds it references outside the table).
 ///
 /// Deliberately **out of MAP scope** for this WP (native residue, still walkable via
 /// [`native`]'s recursive child-lowering — never a silent drop): `switch_statement`/
@@ -88,6 +87,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("expression_statement", L::Unwrap),
     ("call_expression", L::Call("function", "arguments")),
     ("field_expression", L::Field("argument", "field")),
+    ("subscript_expression", L::Index("argument", "index")),
     ("binary_expression", L::Binary("left", "operator", "right")),
     // C has ONE node kind for both plain `=` and every compound `op=` (unlike Rust, which has
     // separate `assignment_expression`/`compound_assignment_expr` kinds) — the Std adapter
@@ -128,10 +128,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
 /// references (MAP keys ∪ `RESIDUE_KINDS`) and assert each still exists in the linked grammar
 /// (parity with Rust/Go/Python's `RESIDUE_KINDS`).
 ///
-/// Four groups:
-///   * the one **residue-arm** kind — `subscript_expression`, whose inline `Index`
-///     construction the table can't express (the analog of Go/Rust's residue
-///     `index_expression`/Python's `subscript`);
+/// Three groups:
 ///   * internal discriminants of the table-dispatched **language-local (`Std`)** helpers
 ///     (`declaration`, `function_declarator`) plus the parameter kind
 ///     [`C::lower_params`] matches on (`parameter_declaration`, parity with Go's identical
@@ -153,8 +150,6 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
 ///     bracket kinds are deliberately NOT pre-registered; they surface naturally in the
 ///     unmapped-kind advisory snapshot instead, exactly the mechanism that advisory exists for.)
 pub(crate) const RESIDUE_KINDS: &[&str] = &[
-    // Dispatched from `lower_node`'s residue arm (a table miss → an inline C-local lowering).
-    "subscript_expression", // xs[i] → Index (inline make_index)
     // Internal discriminants of `expand_stmt`/`lower_params`/the `Std` helpers.
     "declaration", // expand_stmt: a local var/pointer/array declaration statement
     "function_declarator", // find_function_declarator: descends a (possibly pointer-wrapped) declarator
@@ -193,25 +188,11 @@ impl Frontend for C {
         if let Some(entry) = super::lookup(MAP, node.kind()) {
             return super::dispatch(entry, self, node, field, src, log);
         }
-        // Table miss → the C-local residue: the one irreducible inline quirk —
-        // `subscript_expression`'s field-based `Index` construction — else an unmodeled
-        // `native` leaf (covers `switch_statement`/`case_statement`, `goto_statement`/
-        // `labeled_statement`, struct/union/enum/type declarations, designated-initializer
-        // aggregates, casts, `sizeof`/`offsetof`/`alignof`, `null`, asm, attributes, and every
+        // Table miss → an unmodeled `native` leaf; C has no residue arm. This covers
+        // `switch_statement`/`case_statement`, `goto_statement`/`labeled_statement`,
+        // struct/union/enum/type declarations, designated-initializer aggregates, casts, `sizeof`/`offsetof`/`alignof`, `null`, asm, attributes, and every
         // opaque preprocessor kind — see the `MAP`/`RESIDUE_KINDS` doc comments).
-        let span = span_of(node);
-        match node.kind() {
-            "subscript_expression" => {
-                let base = node
-                    .child_by_field_name("argument")
-                    .and_then(|n| self.lower_node(n, Some("base"), src, log));
-                let idx = node
-                    .child_by_field_name("index")
-                    .and_then(|n| self.lower_node(n, Some("idx"), src, log));
-                Some(make_index(base, idx, field, span))
-            }
-            _ => Some(native(self, node, field, span, src, log)),
-        }
+        Some(native(self, node, field, span_of(node), src, log))
     }
 
     fn lower_params(

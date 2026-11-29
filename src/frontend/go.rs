@@ -13,8 +13,8 @@
 use super::Lowering as L;
 use super::{
     Frontend, block, break_guard, call_ext, eq_guard, is_true_literal, lower_aug_assign,
-    lower_body, lower_source, lower_unit, make_arm, make_branch, make_index, matches_guard, native,
-    or_chain, push_else_arm, span_of, text,
+    lower_body, lower_source, lower_unit, make_arm, make_branch, matches_guard, native, or_chain,
+    push_else_arm, span_of, text,
 };
 use crate::ir::kind;
 use crate::ir::transform::{TransformKind, TransformLog, Witness};
@@ -46,9 +46,9 @@ pub(crate) struct Go;
 /// Go's **language-local** lowerings (`lower_for_stmt`, `lower_if_go`, `lower_switch`, `lower_return_go`,
 /// `lower_inc_dec`, `lower_assignment_stmt`, and the `:=` adapter [`lower_short_var_decl`]) ride in the
 /// table as `Std` fn-pointers rather than a hand-written residue list. The runtime dispatch reads this
-/// exact table via [`super::lookup`] + [`super::dispatch`]; only the genuinely irreducible quirks the
-/// table can't express — the inline `index_expression` construction and the single-element
-/// `expression_list` unwrap guard — stay residue (see [`RESIDUE_KINDS`]).
+/// exact table via [`super::lookup`] + [`super::dispatch`]; only the genuinely irreducible quirk the
+/// table can't express — the single-element `expression_list` unwrap guard — stays residue (see
+/// [`RESIDUE_KINDS`]).
 pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("function_declaration", L::Function),
     ("method_declaration", L::Function),
@@ -71,6 +71,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("binary_expression", L::Binary("left", "operator", "right")),
     ("unary_expression", L::UnaryPositional),
     ("selector_expression", L::Field("operand", "field")),
+    ("index_expression", L::Index("operand", "index")),
     ("parenthesized_expression", L::DropParens),
     ("int_literal", L::Lit(Bucket::Int)),
     ("float_literal", L::Lit(Bucket::Float)),
@@ -105,8 +106,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
 // to the plain library build is gone (parity with Rust's/Python's `RESIDUE_KINDS`).
 pub(crate) const RESIDUE_KINDS: &[&str] = &[
     // Dispatched from `lower_node`'s residue arm (a table miss → an inline Go-local lowering).
-    "index_expression", // xs[i] → Index (inline make_index)
-    "expression_list",  // single-element unwrap guard; also lower_return_go's multi-value wrapper
+    "expression_list", // single-element unwrap guard; also lower_return_go's multi-value wrapper
     // Internal discriminants of the `Std` language-local helpers (not MAP keys, still grammar-coupled).
     "range_clause",    // lower_for_stmt: the `for … range` form
     "for_clause",      // lower_for_stmt / expand_stmt: the C-style three-clause form
@@ -140,20 +140,11 @@ impl Frontend for Go {
         if let Some(entry) = super::lookup(MAP, node.kind()) {
             return super::dispatch(entry, self, node, field, src, log);
         }
-        // Table miss → the Go-local residue (kinds registered in `RESIDUE_KINDS`): the two
-        // irreducible inline quirks — `index_expression`'s field-based `Index` construction and the
-        // single-element `expression_list` unwrap — else an unmodeled `native` leaf.
+        // Table miss → the Go-local residue (kinds registered in `RESIDUE_KINDS`): the one
+        // irreducible inline quirk — the single-element `expression_list` unwrap — else an
+        // unmodeled `native` leaf.
         let span = span_of(node);
         match node.kind() {
-            "index_expression" => {
-                let base = node
-                    .child_by_field_name("operand")
-                    .and_then(|n| self.lower_node(n, Some("base"), src, log));
-                let idx = node
-                    .child_by_field_name("index")
-                    .and_then(|n| self.lower_node(n, Some("idx"), src, log));
-                Some(make_index(base, idx, field, span))
-            }
             // A grammar wrapper only: `assignment_statement`/`return` operands are wrapped
             // in an `expression_list`. A single-element list is transparent — unwrap it so
             // `lower_aug_assign` (B2) sees Go's `left`/`right` operand directly, at parity with

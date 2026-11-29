@@ -6,8 +6,7 @@
 use super::Lowering as L;
 use super::{
     Frontend, bind_pattern_idents, case_guard, lower_assign, lower_simple_lambda, lower_source,
-    lower_unary_field, lower_unit, make_arm, make_branch, make_index, make_multi_assign, native,
-    push_else_arm,
+    lower_unary_field, lower_unit, make_arm, make_branch, make_multi_assign, native, push_else_arm,
 };
 use crate::ir::kind;
 use crate::ir::transform::TransformLog;
@@ -39,8 +38,8 @@ pub(crate) struct Python;
 /// **language-local** lowerings (`lower_if_py`, `lower_ternary`, `lower_match_py`, `lower_comparison`,
 /// `lower_assignment_py`, and the `not` → `!` adapter [`lower_not_py`]) ride in the
 /// table as `Std` fn-pointers rather than a hand-written residue list. The runtime dispatch reads this
-/// exact table via [`super::lookup`] + [`super::dispatch`]; only the genuinely irreducible quirk that
-/// the table can't express — the inline `subscript` construction — stays residue (see [`RESIDUE_KINDS`]).
+/// exact table via [`super::lookup`] + [`super::dispatch`]; Python has no residue arm (see
+/// [`RESIDUE_KINDS`] for the grammar kinds it references outside the table).
 pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("function_definition", L::Function),
     ("block", L::Block),
@@ -71,6 +70,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("return_statement", L::Return),
     ("parenthesized_expression", L::DropParens),
     ("attribute", L::Field("object", "attribute")),
+    ("subscript", L::Index("value", "subscript")),
     ("integer", L::Lit(Bucket::Int)),
     ("float", L::Lit(Bucket::Float)),
     ("string", L::Lit(Bucket::Str)),
@@ -88,9 +88,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
 /// registered as data so the increment-5 conformance gate can enumerate EVERY kind the frontend
 /// references (MAP keys ∪ `RESIDUE_KINDS`) and assert each still exists in the linked grammar.
 ///
-/// Three sources, all grammar-coupled strings the gate must still see:
-///   * the one **residue-arm** kind — `subscript`, whose inline `Index` construction the table
-///     can't express (the analog of Rust's residue `index_expression`);
+/// Two sources, both grammar-coupled strings the gate must still see:
 ///   * the internal discriminants of the table-dispatched **language-local (`Std`)** helpers.
 ///     This is the schema increment 2 introduces: an `Std` entry's *own* kind is a MAP key, but the
 ///     grammar kinds it matches on internally (a `case_clause`, an `elif_clause`) are not — so they
@@ -102,8 +100,6 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
 // entry still exists in the linked grammar — so the increment-2 `allow(dead_code)` that scoped this
 // to the plain library build is gone (parity with Rust's `RESIDUE_KINDS`).
 pub(crate) const RESIDUE_KINDS: &[&str] = &[
-    // Dispatched from `lower_node`'s residue arm (a table miss → an inline Python-local lowering).
-    "subscript", // xs[i] → Index (inline make_index)
     // Internal discriminants of the `Std` language-local helpers (not MAP keys, still grammar-coupled).
     "elif_clause",     // if_chain: an `elif` vs the trailing `else`
     "case_clause",     // lower_match_py: `match`/`case` arm iteration
@@ -135,22 +131,10 @@ impl Frontend for Python {
         if let Some(entry) = super::lookup(MAP, node.kind()) {
             return super::dispatch(entry, self, node, field, src, log);
         }
-        // Table miss → the Python-local residue (kinds registered in `RESIDUE_KINDS`): the one
-        // irreducible inline quirk — `subscript`'s field-based `Index` construction — else an
-        // unmodeled `native` leaf.
+        // Table miss → an unmodeled `native` leaf. Python has no residue arm: every
+        // language-local lowering rides in the table.
         let span = (node.start_byte() as u32, node.end_byte() as u32);
-        match node.kind() {
-            "subscript" => {
-                let base = node
-                    .child_by_field_name("value")
-                    .and_then(|n| self.lower_node(n, Some("base"), src, log));
-                let idx = node
-                    .child_by_field_name("subscript")
-                    .and_then(|n| self.lower_node(n, Some("idx"), src, log));
-                Some(make_index(base, idx, field, span))
-            }
-            _ => Some(native(self, node, field, span, src, log)),
-        }
+        Some(native(self, node, field, span, src, log))
     }
 
     fn lower_params(

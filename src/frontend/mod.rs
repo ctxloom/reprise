@@ -186,6 +186,8 @@ pub(crate) enum Lowering {
     Call(&'static str, &'static str),
     /// [`lower_field`] with the `(base, name)` CST field names.
     Field(&'static str, &'static str),
+    /// [`lower_index`] with the `(base, index)` CST field names.
+    Index(&'static str, &'static str),
     /// [`lower_binary`] with the `(left, operator, right)` CST field names.
     Binary(&'static str, &'static str, &'static str),
     /// [`lower_aug_assign`] with `(left, operator, right, target_is_binding)`.
@@ -251,6 +253,7 @@ pub(crate) fn dispatch(
         Lowering::Return => Some(lower_return(fe, node, field, span, src, log)),
         Lowering::Call(f, a) => Some(lower_call(fe, node, field, span, (f, a), src, log)),
         Lowering::Field(b, n) => Some(lower_field(fe, node, field, span, (b, n), src, log)),
+        Lowering::Index(b, i) => Some(lower_index(fe, node, field, span, (b, i), src, log)),
         Lowering::Binary(l, o, r) => Some(lower_binary(fe, node, field, span, (l, o, r), src, log)),
         Lowering::AugAssign(l, o, r, bind) => Some(lower_aug_assign(
             fe,
@@ -1350,6 +1353,28 @@ pub(crate) fn make_multi_assign(
     )
 }
 
+/// Index/subscript `base[idx]` → `Index{ base, idx }`, reading the two operands from the
+/// grammar's `(base, index)` CST fields (Python `subscript`, Go `index_expression`, C
+/// `subscript_expression`). Rust's `index_expression` has no fields, so it stays residue.
+pub(crate) fn lower_index(
+    fe: &dyn Frontend,
+    node: Node,
+    field: Option<&str>,
+    span: (u32, u32),
+    fields: (&str, &str),
+    src: &str,
+    log: &mut TransformLog,
+) -> NormNode {
+    let (base_f, idx_f) = fields;
+    let base = node
+        .child_by_field_name(base_f)
+        .and_then(|n| fe.lower_node(n, Some("base"), src, log));
+    let idx = node
+        .child_by_field_name(idx_f)
+        .and_then(|n| fe.lower_node(n, Some("idx"), src, log));
+    make_index(base, idx, field, span)
+}
+
 /// Field access `base.name` → `Field{ base, name }`. The field name is **always
 /// External** by structure (it is never a local), so the historical `always_external`
 /// hook dissolves: abstraction leaves it alone.
@@ -1839,6 +1864,7 @@ mod conformance_gate_tests {
             Lowering::For(pat, iter) => out.extend([pat, iter]),
             Lowering::Call(callee, args) => out.extend([callee, args]),
             Lowering::Field(base, name) => out.extend([base, name]),
+            Lowering::Index(base, index) => out.extend([base, index]),
             Lowering::Binary(l, o, r) => out.extend([l, o, r]),
             Lowering::AugAssign(l, o, r, _) => out.extend([l, o, r]),
             _ => {}
