@@ -1,0 +1,21 @@
+== reprise (n=120)
+   substantial  strong  27  marginal  72  incidental  21
+   micro        strong   0  marginal   0  incidental   0
+   dropped      strong   0  marginal   0  incidental   0
+   top20% (of 120 still reported): strong 14/24
+   strong not substantial: none
+== ctxloom-near (n=224)
+   substantial  strong  31  marginal 178  incidental  15
+   micro        strong   0  marginal   0  incidental   0
+   dropped      strong   0  marginal   0  incidental   0
+   top20% (of 224 still reported): strong 22/44
+   strong not substantial: none
+== ctxloom-other (n=260)
+   substantial  strong  88  marginal 124  incidental  48
+   micro        strong   0  marginal   0  incidental   0
+   dropped      strong   0  marginal   0  incidental   0
+   top20% (of 260 still reported): strong 20/52
+   strong not substantial: none
+== TOTAL {'substantial/incidental': 84, 'substantial/marginal': 374, 'substantial/strong': 146}
+   self: main 305 test 192 tiers {'inline-assisted': 12, 'near-normalized': 40, 'exact-region': 224, 'exact-normalized': 21, 'internal-repeat': 8} prominence {'substantial': 305}
+   ctxloom: main 1634 test 2328 tiers {'inline-assisted': 53, 'exact-normalized': 98, 'near-normalized': 224, 'exact-region': 1246, 'internal-repeat': 13} prominence {'substantial': 1634}

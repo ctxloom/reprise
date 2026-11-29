@@ -1,0 +1,24 @@
+== reprise (n=120)
+   substantial  strong  26  marginal  52  incidental   9
+   micro        strong   1  marginal  15  incidental   4
+   dropped      strong   0  marginal   5  incidental   8
+   top20% (of 107 still reported): strong 16/21
+   present-but-rescored vs base: {'strong': 1, 'marginal': 6}
+   strong not substantial: ['reprise:g127(near-normalized,micro)']
+== ctxloom-near (n=224)
+   substantial  strong  31  marginal  59  incidental   3
+   micro        strong   0  marginal 119  incidental  12
+   dropped      strong   0  marginal   0  incidental   0
+   top20% (of 224 still reported): strong 25/44
+   present-but-rescored vs base: {}
+   strong not substantial: none
+== ctxloom-other (n=260)
+   substantial  strong  88  marginal 110  incidental   4
+   micro        strong   0  marginal   0  incidental   0
+   dropped      strong   0  marginal  14  incidental  44
+   top20% (of 202 still reported): strong 33/40
+   present-but-rescored vs base: {'marginal': 7, 'incidental': 1}
+   strong not substantial: none
+== TOTAL {'dropped/incidental': 52, 'dropped/marginal': 19, 'micro/incidental': 16, 'micro/marginal': 134, 'micro/strong': 1, 'substantial/incidental': 16, 'substantial/marginal': 221, 'substantial/strong': 145}
+   self: main 293 test 160 tiers {'near-normalized': 41, 'inline-assisted': 6, 'exact-region': 224, 'exact-normalized': 21, 'internal-repeat': 1} prominence {'substantial': 87, 'micro': 206}
+   ctxloom: main 1577 test 2011 tiers {'exact-normalized': 98, 'near-normalized': 226, 'inline-assisted': 7, 'exact-region': 1246} prominence {'substantial': 294, 'micro': 1283}
