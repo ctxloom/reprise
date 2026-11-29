@@ -451,6 +451,131 @@ impl Drop for PackDirCleanup {
     }
 }
 
+/// The inline stage's per-unit outcomes, index-aligned with `units[..plain_count]`.
+///
+/// Expand and finish run in ONE parallel map: each spliced tree lives only from its
+/// own `expand_unit` to its own `finish_variant`, never in a corpus-wide
+/// `Vec<Expansion>`. Collected that way, every spliced tree was resident at once —
+/// measured +200 MB at redis, the largest single step after the gate's
+/// extraction-boundary reading (D92). The order-preserving `collect` keeps the
+/// outcomes index-aligned, so the result is the two-phase result exactly (pinned by
+/// `fused_inline_tests`).
+#[allow(clippy::too_many_arguments)]
+fn inline_outcomes(
+    plain_count: usize,
+    call_sites: &[inline::UnitCallSites],
+    units: &[Unit],
+    table: &inline::DefTable,
+    memo: &rawmemo::RawTreeMemo<'_>,
+    packs: Option<&ScanPacks>,
+    config: &Config,
+    li: &std::sync::Arc<crate::intern::LabelInterner>,
+) -> anyhow::Result<Vec<VariantOutcome>> {
+    (0..plain_count)
+        .into_par_iter()
+        .map(|i| {
+            let exp = inline::expand_unit(i, call_sites, units, table, config, li, memo);
+            variant_outcome(i, exp, units, packs, config, li)
+        })
+        .collect()
+}
+
+/// Per-unit result of the inline tail: `finish_variant` is a full
+/// re-normalization + merkle, independent per index (reads only `units[i]` and
+/// this unit's own expansion, writes nothing shared), so it maps in parallel. The
+/// stats fields are summed in a sequential fold over the order-preserving
+/// `collect()` — identical to the serial form.
+#[derive(Debug)]
+struct VariantOutcome {
+    ambiguity_skips: u32,
+    calls_inlined: u32,
+    /// The aggregate expansion budget refused this unit (NOT a benign
+    /// thin-delegation/no-resolvable-call skip) — counted separately so the
+    /// backstop can never fire silently.
+    budget_skipped: bool,
+    /// The variant unit plus (over the gate only) its fused digest — the variant
+    /// analog of the gate-trip digest moment, computed while this fresh tree is
+    /// still resident.
+    variant: Option<(Unit, Option<digest::UnitDigest>)>,
+}
+
+/// Turn unit `i`'s expansion into its [`VariantOutcome`], consuming the spliced
+/// tree. A variant spill failure (spill moment 2, P3) is an `Err`, so it aborts
+/// the scan cleanly through rayon's `Result` collect rather than panicking.
+fn variant_outcome(
+    i: usize,
+    exp: inline::Expansion,
+    units: &[Unit],
+    packs: Option<&ScanPacks>,
+    config: &Config,
+    li: &std::sync::Arc<crate::intern::LabelInterner>,
+) -> anyhow::Result<VariantOutcome> {
+    let ambiguity_skips = exp.ambiguity_skips;
+    let budget_skipped = exp.budget_skipped;
+    if exp.calls_inlined == 0 {
+        return Ok(VariantOutcome {
+            ambiguity_skips,
+            calls_inlined: 0,
+            budget_skipped,
+            variant: None,
+        });
+    }
+    // calls_inlined > 0 (checked above) guarantees expand_unit produced
+    // a spliced tree (see inline::any_resolvable_call / Expansion::tree).
+    let tree = exp
+        .tree
+        .expect("calls_inlined > 0 implies expand_unit produced a tree");
+    let Some(mut variant) = unit::finish_variant(i, &units[i], tree, config, li) else {
+        // inlining changed nothing post-normalization
+        return Ok(VariantOutcome {
+            ambiguity_skips,
+            calls_inlined: 0,
+            budget_skipped: false,
+            variant: None,
+        });
+    };
+    let expanded_fps: Vec<u128> = exp
+        .expanded_units
+        .iter()
+        .map(|&u| units[u].fingerprint)
+        .collect();
+    if expanded_fps.contains(&variant.fingerprint) {
+        // D3: a pure wrapper's variant IS its callee
+        return Ok(VariantOutcome {
+            ambiguity_skips,
+            calls_inlined: 0,
+            budget_skipped: false,
+            variant: None,
+        });
+    }
+    let tag = variant.variant.as_mut().expect("finish_variant tags");
+    tag.chain = exp.chain;
+    tag.expanded_fps = expanded_fps;
+    tag.scc = exp.scc;
+    // Over the gate only: fuse the digest while this fresh tree is
+    // resident, then spill it (spill moment 2, P3 — the pack doesn't
+    // care where a tree came from: plain and variant, one mechanism).
+    // Under the gate: no digest, no spill — zero new work (P2).
+    let vd = packs
+        .is_some()
+        .then(|| digest::compute(variant.tree.expect_resident(), variant.lang, false, li));
+    if let Some(p) = packs
+        && let unit::TreeSlot::Resident(t) = &variant.tree
+    {
+        let key = p
+            .trees
+            .store(t)
+            .map_err(|e| anyhow::anyhow!("spilling an inline variant's tree: {e}"))?;
+        variant.tree = unit::TreeSlot::Spilled(key);
+    }
+    Ok(VariantOutcome {
+        ambiguity_skips,
+        calls_inlined: exp.calls_inlined,
+        budget_skipped: false,
+        variant: Some((variant, vd)),
+    })
+}
+
 /// Step 2b's per-wave spill controller (session `woozy-uncut-comic`,
 /// `streaming-extraction.plan.md`) — owned by [`corpus_units_streaming`],
 /// threaded through [`extract_corpus`] as `sink: Some(&mut ScanSpill)`.
@@ -774,121 +899,16 @@ pub fn scan_source(
         );
         let table = inline::DefTable::build(&units, &call_sites, config, &label_interner);
         stats.scc_units = table.scc_unit_count();
-        let expansions: Vec<inline::Expansion> = (0..plain_count)
-            .into_par_iter()
-            .map(|i| {
-                inline::expand_unit(
-                    i,
-                    &call_sites,
-                    &units,
-                    &table,
-                    config,
-                    &label_interner,
-                    &memo,
-                )
-            })
-            .collect();
-
-        /// Per-unit result of the tail below: `finish_variant` is a full
-        /// re-normalization + merkle, independent per index (reads only
-        /// `units[i]` and this unit's own `exp`, writes nothing shared), so
-        /// it maps in parallel like `FileOutcome` above. The stats fields are
-        /// summed in the sequential fold that follows, over the
-        /// order-preserving `collect()` — identical to the serial form.
-        struct VariantOutcome {
-            ambiguity_skips: u32,
-            calls_inlined: u32,
-            /// The aggregate expansion budget refused this unit (NOT a benign
-            /// thin-delegation/no-resolvable-call skip) — counted separately so the
-            /// backstop can never fire silently.
-            budget_skipped: bool,
-            /// The variant unit plus (over the gate only) its fused digest —
-            /// the variant analog of the gate-trip digest moment, computed while
-            /// this fresh tree is still resident.
-            variant: Option<(Unit, Option<digest::UnitDigest>)>,
-        }
-        // Each closure below returns `anyhow::Result<VariantOutcome>` — a variant
-        // spill failure (spill moment 2, P3) must abort the scan cleanly, not
-        // panic, so it's threaded through as a `Result` and short-circuited by
-        // `collect::<anyhow::Result<Vec<_>>>()` (rayon's `Result`
-        // `FromParallelIterator`), same as the sequential spill above.
-        let outcomes: Vec<VariantOutcome> = expansions
-            .into_par_iter()
-            .enumerate()
-            .map(|(i, exp)| -> anyhow::Result<VariantOutcome> {
-                let ambiguity_skips = exp.ambiguity_skips;
-                let budget_skipped = exp.budget_skipped;
-                if exp.calls_inlined == 0 {
-                    return Ok(VariantOutcome {
-                        ambiguity_skips,
-                        calls_inlined: 0,
-                        budget_skipped,
-                        variant: None,
-                    });
-                }
-                // calls_inlined > 0 (checked above) guarantees expand_unit produced
-                // a spliced tree (see inline::any_resolvable_call / Expansion::tree).
-                let tree = exp
-                    .tree
-                    .expect("calls_inlined > 0 implies expand_unit produced a tree");
-                let Some(mut variant) =
-                    unit::finish_variant(i, &units[i], tree, config, &label_interner)
-                else {
-                    // inlining changed nothing post-normalization
-                    return Ok(VariantOutcome {
-                        ambiguity_skips,
-                        calls_inlined: 0,
-                        budget_skipped: false,
-                        variant: None,
-                    });
-                };
-                let expanded_fps: Vec<u128> = exp
-                    .expanded_units
-                    .iter()
-                    .map(|&u| units[u].fingerprint)
-                    .collect();
-                if expanded_fps.contains(&variant.fingerprint) {
-                    // D3: a pure wrapper's variant IS its callee
-                    return Ok(VariantOutcome {
-                        ambiguity_skips,
-                        calls_inlined: 0,
-                        budget_skipped: false,
-                        variant: None,
-                    });
-                }
-                let tag = variant.variant.as_mut().expect("finish_variant tags");
-                tag.chain = exp.chain;
-                tag.expanded_fps = expanded_fps;
-                tag.scc = exp.scc;
-                // Over the gate only: fuse the digest while this fresh tree is
-                // resident, then spill it (spill moment 2, P3 — the pack doesn't
-                // care where a tree came from: plain and variant, one mechanism).
-                // Under the gate: no digest, no spill — zero new work (P2).
-                let vd = packs.is_some().then(|| {
-                    digest::compute(
-                        variant.tree.expect_resident(),
-                        variant.lang,
-                        false,
-                        &label_interner,
-                    )
-                });
-                if let Some(p) = &packs
-                    && let unit::TreeSlot::Resident(t) = &variant.tree
-                {
-                    let key = p
-                        .trees
-                        .store(t)
-                        .map_err(|e| anyhow::anyhow!("spilling an inline variant's tree: {e}"))?;
-                    variant.tree = unit::TreeSlot::Spilled(key);
-                }
-                Ok(VariantOutcome {
-                    ambiguity_skips,
-                    calls_inlined: exp.calls_inlined,
-                    budget_skipped: false,
-                    variant: Some((variant, vd)),
-                })
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let outcomes = inline_outcomes(
+            plain_count,
+            &call_sites,
+            &units,
+            &table,
+            &memo,
+            packs.as_ref(),
+            config,
+            &label_interner,
+        )?;
         let mut variants: Vec<Unit> = Vec::new();
         let mut variant_digests: Vec<digest::UnitDigest> = Vec::new();
         for outcome in outcomes {
@@ -1746,5 +1766,61 @@ def nested(x):
         let shapes = inline::Shapes::for_lang(lang::Lang::Kotlin);
         let body_child_count = shapes.unit_body(tree).map(|b| b.children.len() as u32);
         assert_eq!(body_child_count, Some(2), "the body block's two statements");
+    }
+}
+
+#[cfg(test)]
+mod fused_inline_tests {
+    use super::*;
+
+    /// The fused inline stage must equal the two-phase form it replaced — expand
+    /// EVERY unit into a corpus-wide `Vec<Expansion>`, then finish each — outcome for
+    /// outcome, on real code with real inlining. The fusion changes only how long a
+    /// spliced tree lives (D92); if it changed what a unit inlines, or the order the
+    /// outcomes come back in, this fails. The corpus is reprise's own `src/`: the
+    /// `benches/wild` fixtures inline nothing (`inline_variants=0` in their snapshot).
+    #[test]
+    fn fused_inline_equals_expand_all_then_finish() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut config = Config::default();
+        config.cache.mode = config::CacheMode::Off;
+        let source = source::FsSource::new(&root);
+        let c = corpus_units_from(&source, &config).expect("wild corpus");
+        let li = &c.label_interner;
+        let memo = rawmemo::RawTreeMemo::new(
+            &c.raw_tree_files,
+            &c.unit_file_idx,
+            &source,
+            &c.source_digests,
+            root.clone(),
+            &config,
+            std::sync::Arc::clone(li),
+            None,
+        );
+        let table = inline::DefTable::build(&c.units, &c.call_sites, &config, li);
+        let n = c.units.len();
+
+        let fused = inline_outcomes(n, &c.call_sites, &c.units, &table, &memo, None, &config, li)
+            .expect("fused inline");
+
+        let expansions: Vec<inline::Expansion> = (0..n)
+            .map(|i| inline::expand_unit(i, &c.call_sites, &c.units, &table, &config, li, &memo))
+            .collect();
+        let two_phase: Vec<VariantOutcome> = expansions
+            .into_iter()
+            .enumerate()
+            .map(|(i, exp)| variant_outcome(i, exp, &c.units, None, &config, li))
+            .collect::<anyhow::Result<_>>()
+            .expect("two-phase inline");
+
+        assert!(
+            fused.iter().any(|o| o.variant.is_some()),
+            "the fixture must actually produce inline variants, or this proves nothing"
+        );
+        assert_eq!(
+            format!("{fused:?}"),
+            format!("{two_phase:?}"),
+            "fusing expand and finish changed the inline outcomes"
+        );
     }
 }
