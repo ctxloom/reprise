@@ -258,9 +258,8 @@ with placeholder args, run plain `cpp -P` with no kernel config) was evaluated a
   the silent-misparse mode `has_error()` doesn't see (§2).
 - **Memory wall** — the architecture holds every unit's normalized representation resident for the whole
   scan; this is what breaks stage 4 (§3). No profiled bisection of exactly where the ceiling sits was run.
-- **Assemble quadratic** — the 24.7x-for-3x-units `assemble`-phase anomaly (§3) is flagged as evidence, not
-  root-caused; needs in-process profiling.
-- **Config unknown-key rejection** — reprise's TOML config silently ignores unknown keys/tables (no
-  `deny_unknown_fields`), which made `[thresholds]` keys discoverable only by feeding wrong-typed values
-  and watching for a deserialize error (`cocci-validate-report.txt`); a real validation error on unknown
-  keys would have made this discoverable directly.
+- **Assemble quadratic** — the 24.7x-for-3x-units `assemble`-phase anomaly (§3). Resolved: it was the
+  internal-repeat test-unit scan, O(repeats × units), now a once-built index (77f820f).
+- **Config unknown-key rejection** — resolved (D89): every config section rejects unknown keys and
+  tables, and the error names the key and the file. Discovering `[thresholds]` keys no longer depends on
+  feeding wrong-typed values and watching for a deserialize error (`cocci-validate-report.txt`).
