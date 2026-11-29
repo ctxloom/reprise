@@ -74,5 +74,5 @@ measured signal separates from the marginal mass. Mutation recall is unchanged i
 Check out each corpus at its commit, build reprise at the commit under test, and run
 `reprise scan --format json <corpus>`. Match groups to labels by member set (file and line span), not
 by group id: ids are rank positions and change whenever ranking does. Extraction is cached per file
-in `<corpus>/.reprise/cache`, keyed on `EXTRACTION_VERSION`, so delete that directory between builds
-that differ in extraction but share a version number.
+in `<corpus>/.reprise/cache`, keyed on a hash of the sources reprise was built from (D91), so a
+build from different sources never reads another's entries.

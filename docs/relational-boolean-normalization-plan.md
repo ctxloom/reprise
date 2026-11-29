@@ -209,9 +209,8 @@ Rust/Python equivalents.
 
 ### 4.4 Cache + versioning
 
-Families A/B/C all change the canonical tree, so bump `kind::SCHEME_VERSION` (2 → 3) once at the end
-of the batch (D19/D30 — a warm cache must never serve an old canonical form). New `TransformKind`
-variants are hash-excluded, so they do **not** independently force a bump.
+Families A/B/C all change the canonical tree. A warm cache must never serve an old canonical form;
+the extraction source hash (D91) invalidates it with no version to bump.
 
 ## 5. Decisions for sign-off
 
@@ -260,8 +259,7 @@ recall-parity + §7.2 precision gate, not a byte-identical-tree invariant.
 - **Increment B (Family B — desugar consistency).** `go.rs` inc/dec + compound-assign → `AugAssign`
   (construct-and-record, not detect-emit — it is *lowering*, §15.3). Driving cases: Go `i++` ≡ `i +=
   1` ≡ `i = i + 1`, and Go `for`-counter ≡ Rust/Python. Lowest risk, and — being lowering — has **no
-  seam dependency**, so it may land before the transform-seam effort. Bump SCHEME_VERSION here or defer
-  to the batch's last increment.
+  seam dependency**, so it may land before the transform-seam effort.
 - **Increment A1 (comparison orientation).** `detect_boolean_normalize` (orient case) + `Edit::CmpOrient`
   + `apply` arm. Driving case: `a < b` ≡ `b > a`; near-miss `a < b` ≢ `a <= b` stays distinct. Gate.
 - **Increment A2 (negation pushing).** Same detector (not-push cases) + `Edit::NotPush` + `apply`

@@ -151,7 +151,7 @@ final increment; caveat 3 stays a doc-comment invariant + a light test; caveat 2
 The load-bearing invariant, as in transform-seam: the mapping representation is **hash-neutral**, so
 every conversion is a **pure refactor** — canonical tree, every `u128`, every finding byte-identical.
 Gate each step on `pair_ab` showing **zero** canonical-tree diff (Rust/Python/Go; mutation-recall +
-wild corpus). `SCHEME_VERSION` does **not** move (no canonical-form change). The three tables come
+wild corpus). The canonical form does **not** move. The three tables come
 *before* the gate: the table is the gate's single source of truth, so a structurally-complete gate
 needs them first.
 
@@ -172,8 +172,8 @@ needs them first.
    deliberately `native()`-routed). Prove teeth: a planted bogus reference makes it red; a simulated
    rename makes the snapshot diff.
 6. **Version-pin + docs.** Bind the gate to the grammar crate versions; document the **bump ritual**
-   (bump crate → run gate → green, or an actionable diff → only then bump `SCHEME_VERSION` if the
-   canonical form *legitimately* moved). Update SIMILARITY-IR §12.1 and universal-ir-trap §5.1/§6 from
+   (bump crate → run gate → green, or an actionable diff → accept it only if the canonical form
+   *legitimately* moved). Update SIMILARITY-IR §12.1 and universal-ir-trap §5.1/§6 from
    "mitigated / not yet built" to "gated."
 7. **(optional) §5 guardrail (caveat 4).** A test that every emitted kind ∈ `kind::ALL` (or an operator
    token / `Native` label), catching an ad-hoc raw-CST-kind leak structurally. (Caveat 3 stays a
@@ -185,8 +185,7 @@ needs them first.
   refactor invariant. The gate/table refactor must not move a single hash.
 - **Teeth.** A test asserting the gate *fails* on a planted bogus kind/field and *passes* clean; the
   schema snapshot diffs on a simulated rename.
-- **Determinism.** Same source → same canonical tree and same schema snapshot; `SCHEME_VERSION`
-  unchanged.
+- **Determinism.** Same source → same canonical tree and same schema snapshot.
 - `just test` (full suite incl. `tests/convergence.rs`), `clippy -D warnings`, `fmt` clean.
 
 ## 6. Risks & honest caveats
@@ -214,4 +213,4 @@ needs them first.
 - The default flip / parity work (`boned-jam`, `tidy-grime`) — a different axis; this rides alongside.
 - Auto-generating mapping *semantics* or a query-lowering engine (D-SP4-1c) — deferred.
 - The substantiality/precision residual (trap §5.2) — owned by `fond-mute`.
-- Any change to the matching back half, or to `SCHEME_VERSION`/canonical form (pure refactor).
+- Any change to the matching back half, or to the canonical form (pure refactor).

@@ -270,8 +270,8 @@ its signature, its threading points in the real code, and its immunity note.
 ### Seam A — node-set: `Seq` + `Record` (N1, user-confirmed; retires override slots 1–2)
 Two new canonical kinds: `Seq` (order-significant element list — `[..]`, `vec!`, positional
 composite/init-list) and `Record` (key/value entries, **key-sorted** — struct/object/dict/map/designated-init).
-- *`src/ir/kind.rs`*: add `SEQ`/`RECORD` to the vocabulary + `ALL`; **bump `SCHEME_VERSION` 3→4** and
-  `EXTRACTION_VERSION` (the canonical form moves — D19/D30 cache-key discipline).
+- *`src/ir/kind.rs`*: add `SEQ`/`RECORD` to the vocabulary + `ALL` (the canonical form moves; the
+  extraction source hash, D91, invalidates the cache).
 - *Entry shape (sub-decision):* a `Record` entry is `[@key, @value]`; reuse `Assign` or a minimal `Pair`
   — decide at the first frontend (*lean:* a dedicated lightweight entry — a record field is neither a
   binding nor a mutation, so overloading `Assign` would blur it).
@@ -322,7 +322,7 @@ Rust/Python/Go. C++ operator overloading makes `+`/`*` possibly non-commutative,
 
 ### Landing order & cache
 1. **Seam A** — biggest payoff (the confirmed promotion + retires the largest override need). Moves the
-   canonical form → `SCHEME_VERSION`/`EXTRACTION_VERSION` bump; corpus/TDD-gate the convergence (§4.1) first.
+   canonical form; corpus/TDD-gate the convergence (§4.1) first.
 2. **Seam D** — small, isolated; lands with the C++ frontend (`gaunt-think`).
 3. **Seam B** — driven by the first Native dispatch case that needs it (Go `select` / TS switch).
 4. **Seam C** — rides `fond-mute`; substantiality, post-flip.
