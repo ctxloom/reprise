@@ -63,6 +63,27 @@ fn assert_pair(report: &ScanReport, expect: &[&str]) {
     );
 }
 
+/// No full (non-micro) group joins files 0 and 1; micro groups are not findings (D75).
+fn assert_no_substantial_pair(report: &ScanReport) {
+    let joined: Vec<_> = report
+        .groups
+        .iter()
+        .filter(|g| {
+            g.prominence != reprise::report::Prominence::Micro
+                && g.members
+                    .iter()
+                    .any(|m| m.file.to_string_lossy().contains("m0."))
+                && g.members
+                    .iter()
+                    .any(|m| m.file.to_string_lossy().contains("m1."))
+        })
+        .collect();
+    assert!(
+        joined.is_empty(),
+        "expected NO non-micro pair group, got: {joined:#?}"
+    );
+}
+
 fn assert_no_pair(report: &ScanReport) {
     assert!(
         pair_tier(report).is_none(),
@@ -180,12 +201,13 @@ fn rust_tail_recursion_converges_with_iteration() {
 
 #[test]
 fn tree_recursion_control_does_not_converge() {
-    // Designed-to-fail control (spec §7.1): non-linear recursion must NOT lower. Pinned to the
-    // historical normalizer: under the IR default `PY_ITER`/`PY_TREE` share a genuine ~30-token
-    // `log.append` fragment that clears `min_seq_tokens` and reports as an ACCEPTED exact-region
-    // residual, so a whole-scan "does not converge" assertion would trip on it. The IR unit-level
-    // control is `tree_recursion_control_stays_distinct_ir` (the `fp_ir` convention).
-    assert_no_pair(&scan_snippets_historical("py", &[PY_ITER, PY_TREE]));
+    // Designed-to-fail control (spec §7.1): non-linear recursion must NOT lower, so the two
+    // functions must not be reported as a clone. They do share one genuine region, the
+    // `b == 0` guard plus the `log.append("step: " + …)` call (~30 tokens), which the
+    // exact-region tier finds; it is micro (below `report.micro_region_tokens`), and a micro
+    // group is not a finding (D75). So the contract is: no NON-micro group joins them. The
+    // unit-level control is `tree_recursion_control_stays_distinct_ir`.
+    assert_no_substantial_pair(&scan_snippets("py", &[PY_ITER, PY_TREE]));
 }
 
 /// Fingerprint under the IR normalizer (`[normalize] normalizer = "ir"`).
@@ -305,37 +327,42 @@ fn reordered_statements_converge_near() {
     assert_pair(&scan_snippets("py", &[a, b]), &["near-normalized"]);
 }
 
-#[test]
-fn single_subtree_substitution_converges_near() {
-    let a = "def score_rows(rows, cutoff):\n    out = []\n    for row in rows:\n        weight = row.base * row.factor\n        if weight > cutoff:\n            out.append((row.id, weight))\n        else:\n            out.append((row.id, 0))\n        tally(row, weight)\n    return out\n";
-    let b = "def score_rows(rows, cutoff):\n    out = []\n    for row in rows:\n        weight = row.base * row.factor + row.bonus / 2\n        if weight > cutoff:\n            out.append((row.id, weight))\n        else:\n            out.append((row.id, 0))\n        tally(row, weight)\n    return out\n";
-    // Pinned to the historical normalizer. The single differing subtree (`+ row.bonus / 2`) is a
-    // ~16-token hole; on the compact IR tree that pushes the whole-unit divergence to ~0.21, past
-    // `max_divergence` (0.18), so under the IR default the pair still converges but tightens to an
-    // exact-region finding over the shared loop body (recall preserved — not a regression). This
-    // asserts the historical whole-unit near-miss calibration; IR near-miss recall is covered by
-    // `reordered_statements_converge_near` (IR default) and the phase3 template-evidence tests.
-    assert_pair(
-        &scan_snippets_historical("py", &[a, b]),
-        &["near-normalized"],
-    );
-}
+/// The single-subtree-substitution fixture: `b` differs from `a` in one subtree
+/// (`+ row.bonus / 2`, an 8-vs-16-token hole). The near-normalized divergence gate measures that
+/// hole against the template, so the shared body is sized to put the IR template at 69 tokens:
+/// the edit is 12/69 = 0.174 of the template, under `max_divergence` (0.18), and the template
+/// clears `report.micro_near_tokens` (60). Remove the `log_row` line and the IR template drops
+/// to 58 tokens: divergence 0.207, rejected, and only a micro exact-region over the loop tail is
+/// left (DECISIONS D83).
+const SUBST_A: &str = "def score_rows(rows, cutoff):\n    out = []\n    for row in rows:\n        weight = row.base * row.factor\n        if weight > cutoff:\n            out.append((row.id, weight))\n        else:\n            out.append((row.id, 0))\n        tally(row, weight)\n        log_row(row.name, row.id, row.kind)\n    return out\n";
+const SUBST_B: &str = "def score_rows(rows, cutoff):\n    out = []\n    for row in rows:\n        weight = row.base * row.factor + row.bonus / 2\n        if weight > cutoff:\n            out.append((row.id, weight))\n        else:\n            out.append((row.id, 0))\n        tally(row, weight)\n        log_row(row.name, row.id, row.kind)\n    return out\n";
 
-#[test]
-fn near_group_carries_template_with_holes() {
-    let a = "def score_rows(rows, cutoff):\n    out = []\n    for row in rows:\n        weight = row.base * row.factor\n        if weight > cutoff:\n            out.append((row.id, weight))\n        else:\n            out.append((row.id, 0))\n        tally(row, weight)\n    return out\n";
-    let b = "def score_rows(rows, cutoff):\n    out = []\n    for row in rows:\n        weight = row.base * row.factor + row.bonus / 2\n        if weight > cutoff:\n            out.append((row.id, weight))\n        else:\n            out.append((row.id, 0))\n        tally(row, weight)\n    return out\n";
-    // Pinned to the historical normalizer for the same reason as
-    // `single_subtree_substitution_converges_near`: this fixture's whole-unit near match tightens
-    // to an exact-region (which carries no hole template) under the compact IR default. This keeps
-    // the historical near-miss template-hole rendering gated; IR template evidence is covered by
-    // the phase3 api-finding tests.
-    let report = scan_snippets_historical("py", &[a, b]);
+/// The `near-normalized` group of a two-file scan, which must be a full (non-micro) finding.
+fn substantial_near_group(report: &ScanReport) -> &reprise::report::Group {
     let group = report
         .groups
         .iter()
         .find(|g| g.tier.to_string() == "near-normalized")
-        .expect("near group");
+        .unwrap_or_else(|| panic!("expected a near group; groups: {:#?}", report.groups));
+    assert_eq!(
+        group.prominence,
+        reprise::report::Prominence::Substantial,
+        "near group must be a full finding: {group:#?}"
+    );
+    group
+}
+
+#[test]
+fn single_subtree_substitution_converges_near() {
+    let report = scan_snippets("py", &[SUBST_A, SUBST_B]);
+    assert_pair(&report, &["near-normalized"]);
+    substantial_near_group(&report);
+}
+
+#[test]
+fn near_group_carries_template_with_holes() {
+    let report = scan_snippets("py", &[SUBST_A, SUBST_B]);
+    let group = substantial_near_group(&report);
     let template = group.template.as_deref().expect("template rendered");
     assert!(
         template.contains("⟨"),

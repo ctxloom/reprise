@@ -2556,3 +2556,28 @@ micro group. Rejected buckets: `stats.micro_exact_rejected`.
 24 groups. Go, Python and C unit sizes differ and are unmeasured, and the pass is on for every
 language. Strong-only precision is low (about 1 in 8): this surfaces candidates at micro
 weight, it does not assert them.
+
+## D83 — IR's near-tier divergence runs ≈7% above historical's; contracts are re-pinned, the gate is not (2026-11-28)
+
+**The finding** (the 2026-11-28 parity-gap investigation; session scratch `out-parity-gap/`,
+`probe1.txt`, `probe-tree*.txt`, `eval-base.txt`, `eval-d21.txt`). Three `tests/phase2.rs`
+contracts passed only on the historical normalizer. The near-normalized gate
+(`thresholds.max_divergence` 0.18) measures hole mass against the template size, and the IR
+template is smaller, because IR drops function headers and loop scaffolding. On the
+`single_subtree_substitution_converges_near` fixture the same edit, one 8-vs-16-token hole,
+scores 0.2069 on IR (template 58 tokens) against 0.1739 on historical (69 tokens). Historical
+passed by 0.006. Over the self-scan's matched near pairs, the median IR/historical divergence
+ratio is ≈1.07, with a range of 0.18 to 2.6. A separate IR gate of 0.21 was measured and
+rejected: it loses 3 strong ctxloom-near groups (`eval-d21.txt`).
+
+**Decision.** `max_divergence` is unchanged, and there is still one gate for both paths. The two
+substitution contracts run on the IR default, on a fixture whose shared body puts the IR template
+at 69 tokens, so the unchanged edit is again 12/69 = 0.174 of the template. They also assert that
+the near group is a full finding, because a 58-token near group is under `micro_near_tokens`
+(60). `tree_recursion_control_does_not_converge` asserts no non-micro group joins the pair (D75).
+IR finds one genuinely shared region there, the `b == 0` guard plus the `log.append` call
+(~30 tokens), and reports it as a micro exact-region. That is not a precision bug.
+
+**Limits.** The ≈7% tilt means IR rejects some near pairs that historical accepted at the
+margin, and the reverse also happens. The tilt is measured on one corpus, and the gate is not
+recalibrated for IR.
