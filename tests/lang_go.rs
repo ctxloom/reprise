@@ -190,6 +190,79 @@ fn go_grouped_param_trailing_name_is_declared_local() {
     );
 }
 
+// ---------- if / switch initializers are lowered, scoped to the statement (D90) ----------
+//
+// `if init; cond {…}` and `switch init; tag {…}` run `init` before the test, in a scope of the
+// statement's own. Dropping it made two functions that call entirely different things in their
+// initializers an exact clone with divergence 0.
+
+const IF_INIT_A: &str = "package p
+
+func A(req *Request, obj any) error {
+	if err := req.ParseForm(); err != nil {
+		return err
+	}
+	if err := mapForm(obj, req.PostForm); err != nil {
+		return err
+	}
+	return validate(obj)
+}
+";
+
+#[test]
+fn go_if_initializers_that_call_different_things_stay_distinct() {
+    let b = IF_INIT_A
+        .replace("req.ParseForm()", "os.RemoveAll(req.Root())")
+        .replace("mapForm(obj, req.PostForm)", "launchRockets(obj)");
+    assert_ne!(fp(IF_INIT_A, Lang::Go), fp(&b, Lang::Go));
+    let one = IF_INIT_A.replace("req.ParseForm()", "os.RemoveAll(req.Root())");
+    assert_ne!(fp(IF_INIT_A, Lang::Go), fp(&one, Lang::Go));
+}
+
+#[test]
+fn go_if_initializers_converge_under_rename() {
+    let b = IF_INIT_A
+        .replace("func A(req", "func B(r")
+        .replace("req.", "r.")
+        .replace("err :=", "e :=")
+        .replace("err !=", "e !=")
+        .replace("return err", "return e")
+        .replace("obj", "o");
+    assert_eq!(fp(IF_INIT_A, Lang::Go), fp(&b, Lang::Go));
+}
+
+#[test]
+fn go_if_initializer_is_scoped_to_the_if() {
+    // `if x := f(); c {…}` is `{ x := f(); if c {…} }`: the binding does not reach the
+    // enclosing block, so it converges with the explicit scope block and stays distinct from
+    // the unscoped `x := f(); if c {…}`.
+    let init =
+        "package p\nfunc f() int {\n\tif x := g(); x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n";
+    let block = "package p\nfunc f() int {\n\t{\n\t\tx := g()\n\t\tif x > 0 {\n\t\t\treturn x\n\t\t}\n\t}\n\treturn 0\n}\n";
+    let flat =
+        "package p\nfunc f() int {\n\tx := g()\n\tif x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n";
+    assert_eq!(fp(init, Lang::Go), fp(block, Lang::Go));
+    assert_ne!(fp(init, Lang::Go), fp(flat, Lang::Go));
+}
+
+#[test]
+fn go_else_if_initializer_is_lowered() {
+    let a = "package p\nfunc f(a bool) int {\n\tif a {\n\t\treturn 1\n\t} else if x := g(); x > 0 {\n\t\treturn x\n\t}\n\treturn 0\n}\n";
+    let b = a.replace("x := g()", "x := h(a)");
+    assert_ne!(fp(a, Lang::Go), fp(&b, Lang::Go));
+}
+
+#[test]
+fn go_switch_initializers_are_lowered() {
+    let expr = "package p\nfunc f() int {\n\tswitch x := g(); x {\n\tcase 1:\n\t\treturn 2\n\t}\n\treturn 0\n}\n";
+    assert_ne!(
+        fp(expr, Lang::Go),
+        fp(&expr.replace("g()", "h(3)"), Lang::Go)
+    );
+    let ty = "package p\nfunc f() int {\n\tswitch y := g(); y.(type) {\n\tcase int:\n\t\treturn 2\n\t}\n\treturn 0\n}\n";
+    assert_ne!(fp(ty, Lang::Go), fp(&ty.replace("g()", "h(3)"), Lang::Go));
+}
+
 // ---------- unit_is_test recognition (TestXxx in _test.go) ----------
 
 #[test]
