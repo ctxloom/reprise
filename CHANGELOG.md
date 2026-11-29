@@ -45,6 +45,13 @@ The initial implementation, built in four phases against the Rev 9 spec
   substantial one `Information`; `data.prominence` carries the value. MCP `reprise_scan`
   returns `prominence` on every group.
 
+### Cache
+- **Stale caches are evicted (D77).** Per-file cache entries live in a generation
+  directory named by the version legs; a scan deletes every other generation and the
+  old flat layout (`stats.cache_evicted_entries`, `stats.cache_evicted_bytes`).
+  `check`'s base-state snapshots are bounded by the new `[cache] base_state_entries`
+  (8, least recently used evicted).
+
 ### Structural metrics — the `metrics` command
 - New report-only `reprise metrics <path>` with `--format terminal|json`, `--top N`,
   `--at <git-ref>`, `--history <N>`, and `--layers`. Exits 0 or 2, never 1: a coupling

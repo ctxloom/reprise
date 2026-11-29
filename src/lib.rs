@@ -230,6 +230,13 @@ fn extract_corpus(
     let mut repeats = Vec::new();
     let mut source_digests: HashMap<std::path::PathBuf, u128> = HashMap::new();
     let mut stats = report::Stats::default();
+    // D77: entries under another generation (a version bump) or the flat layout can never
+    // hit again; delete them before this scan writes its own.
+    if config.cache.enabled {
+        let ev = cache::evict_stale(config.cache.shared_root.as_deref().unwrap_or(root));
+        stats.cache_evicted_entries = ev.entries;
+        stats.cache_evicted_bytes = ev.bytes;
+    }
     // WP-D (raw-trees elimination): the metadata projection + retained memo
     // coordinates — the ONLY things extraction keeps from each file's raw
     // trees; `extracted.raw_trees` itself drops at the end of each loop

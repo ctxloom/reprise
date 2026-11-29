@@ -1,4 +1,4 @@
-//! Phase-3 M3b integration contract: `reprise baseline` (spec §2), the
+//! Phase-3 M3b integration contract: base-ref state (D40), the
 //! `reprise:ignore` pragma, baseline-aware `reprise check --base` with
 //! `inconsistent-update` drift findings (spec §6), and the version-keyed
 //! on-disk cache (spec §4, DECISIONS.md D8).

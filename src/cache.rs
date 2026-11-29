@@ -1,9 +1,12 @@
-//! Version-keyed on-disk cache (spec §4, DECISIONS.md D8/D19): flat bincode
-//! files under `<root>/.reprise/cache/`, one per source file, named by
+//! Version-keyed on-disk cache (spec §4, DECISIONS.md D8/D19/D77): bincode files
+//! under `<root>/.reprise/cache/g<generation>/`, one per source file, named by
 //! xxh3-128 of (relative path ‖ file content ‖ fingerprint scheme ‖ tool
 //! version ‖ grammar crate versions ‖ extraction-relevant config). A tool or
 //! grammar upgrade changes every key and thereby invalidates the whole index;
-//! stale fingerprints must never feed baseline or drift comparisons (§12).
+//! stale fingerprints must never feed baseline or drift comparisons (§12). The
+//! generation directory is named by the version legs alone ([`VersionLegs`]), so a
+//! scan deletes every other generation ([`evict_stale`]) and an upgrade never
+//! strands the old cache on disk.
 //!
 //! Correctness contract: a cache hit is byte-identical to a cold extraction
 //! (asserted by tests/check_baseline.rs). Writes are best-effort — a
@@ -116,10 +119,137 @@ pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
     xxh3_128(&buf)
 }
 
+/// The version legs every cached artifact depends on: the per-file cache key, the cache's
+/// generation directory, and `check`'s base-state snapshot key all fold exactly these. Held
+/// as a struct so each keying is unit-testable leg by leg.
+#[derive(Clone)]
+pub(crate) struct VersionLegs<'a> {
+    pub(crate) extraction: u32,
+    pub(crate) fingerprint_scheme: u32,
+    pub(crate) pkg_version: &'a str,
+    pub(crate) grammars: &'a [&'a str],
+    pub(crate) ir_scheme: u32,
+}
+
+impl VersionLegs<'static> {
+    /// The legs this binary was built with.
+    pub(crate) fn current() -> Self {
+        VersionLegs {
+            extraction: EXTRACTION_VERSION,
+            fingerprint_scheme: crate::fingerprint::FINGERPRINT_SCHEME,
+            pkg_version: env!("CARGO_PKG_VERSION"),
+            grammars: GRAMMAR_VERSIONS,
+            ir_scheme: crate::ir::kind::SCHEME_VERSION,
+        }
+    }
+}
+
+impl VersionLegs<'_> {
+    /// Append every leg to `buf`, unambiguously delimited.
+    pub(crate) fn write(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&self.extraction.to_le_bytes());
+        buf.extend_from_slice(&self.fingerprint_scheme.to_le_bytes());
+        buf.extend_from_slice(self.pkg_version.as_bytes());
+        buf.push(0);
+        for v in self.grammars {
+            buf.extend_from_slice(v.as_bytes());
+            buf.push(0);
+        }
+        buf.extend_from_slice(&self.ir_scheme.to_le_bytes());
+    }
+
+    /// The cache generation these legs name: every entry they could have written lives in
+    /// one `g<generation>` directory, so a scan can delete the others wholesale (D77).
+    pub(crate) fn generation(&self) -> u64 {
+        let mut buf = Vec::new();
+        self.write(&mut buf);
+        xxhash_rust::xxh3::xxh3_64(&buf)
+    }
+}
+
+fn cache_dir(root: &Path) -> PathBuf {
+    root.join(".reprise").join("cache")
+}
+
+/// This binary's generation directory: `<root>/.reprise/cache/g<16 hex>/`. Config-dependent
+/// key legs (normalizer, literal keep-list, thresholds) stay in the entry key, so scans under
+/// different configs share one generation and never evict each other.
+pub fn generation_dir(root: &Path) -> PathBuf {
+    cache_dir(root).join(format!("g{:016x}", VersionLegs::current().generation()))
+}
+
 fn entry_path(root: &Path, key: u128) -> PathBuf {
-    root.join(".reprise")
-        .join("cache")
-        .join(format!("{key:032x}.bin"))
+    generation_dir(root).join(format!("{key:032x}.bin"))
+}
+
+/// What one eviction pass deleted.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Eviction {
+    pub entries: usize,
+    pub bytes: u64,
+}
+
+/// `g` + 16 lowercase hex: a generation directory reprise wrote.
+fn is_generation_name(name: &str) -> bool {
+    name.len() == 17
+        && name.starts_with('g')
+        && name[1..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// 32 lowercase hex + `.bin` / `.tmp`: an entry (or torn write) reprise wrote.
+fn is_entry_name(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_suffix(".bin")
+        .or_else(|| name.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    stem.len() == 32 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Delete every cache entry this binary can never read (D77): generation directories other
+/// than [`generation_dir`], and flat entries from the pre-generation layout. Only names
+/// reprise writes are touched, symlinks are never followed, and every failure is ignored —
+/// a concurrent scan by another reprise version can at worst cost a cold extraction. Run
+/// once per scan with the cache enabled, before extraction.
+pub fn evict_stale(root: &Path) -> Eviction {
+    let mut ev = Eviction::default();
+    let Ok(top) = std::fs::read_dir(cache_dir(root)) else {
+        return ev;
+    };
+    let live = format!("g{:016x}", VersionLegs::current().generation());
+    for entry in top.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() && is_generation_name(name) && name != live {
+            let Ok(inner) = std::fs::read_dir(entry.path()) else {
+                continue;
+            };
+            for f in inner.flatten() {
+                if let Ok(m) = f.path().symlink_metadata()
+                    && m.is_file()
+                    && std::fs::remove_file(f.path()).is_ok()
+                {
+                    ev.entries += 1;
+                    ev.bytes += m.len();
+                }
+            }
+            // Fails (and is left for the next scan) if anything but files was inside.
+            let _ = std::fs::remove_dir(entry.path());
+        } else if meta.is_file()
+            && is_entry_name(name)
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            ev.entries += 1;
+            ev.bytes += meta.len();
+        }
+    }
+    ev
 }
 
 /// Load a cached extraction; `path` re-anchors the stored file coordinates
@@ -159,7 +289,7 @@ pub fn store(
     value: &FileUnits,
     label_interner: &std::sync::Arc<crate::intern::LabelInterner>,
 ) {
-    let dir = root.join(".reprise").join("cache");
+    let dir = generation_dir(root);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -221,6 +351,44 @@ mod tests {
             assert_eq!(o.tree, r.tree);
         }
         assert_eq!(original.raw_trees, reloaded.raw_trees);
+    }
+
+    #[test]
+    fn generation_moves_with_every_version_leg_and_only_those() {
+        use super::VersionLegs;
+        let base = VersionLegs::current();
+        const OTHER: &[&str] = &["tree-sitter/9.9.9-test"];
+        let mut legs = vec![base.clone(); 5];
+        legs[0].extraction += 1;
+        legs[1].fingerprint_scheme += 1;
+        legs[2].pkg_version = "0.0.0-test";
+        legs[3].grammars = OTHER;
+        legs[4].ir_scheme += 1;
+        for l in &legs {
+            assert_ne!(l.generation(), base.generation());
+        }
+        // Config is not a leg (generation_dir takes none): scans under different
+        // normalizers share one generation and never evict each other.
+        let root = std::path::Path::new("/r");
+        assert_eq!(super::generation_dir(root), super::generation_dir(root));
+        assert!(super::is_generation_name(
+            super::generation_dir(root)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        ));
+    }
+
+    #[test]
+    fn only_names_reprise_writes_are_eviction_candidates() {
+        assert!(super::is_entry_name(&format!("{:032x}.bin", 1u128)));
+        assert!(super::is_entry_name(&format!("{:032x}.tmp", 1u128)));
+        assert!(!super::is_entry_name("notes.bin"));
+        assert!(!super::is_entry_name(&format!("{:032X}.bin", u128::MAX)));
+        assert!(super::is_generation_name("g0123456789abcdef"));
+        assert!(!super::is_generation_name("g0123"));
+        assert!(!super::is_generation_name("keep0123456789ab"));
     }
 
     #[test]

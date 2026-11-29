@@ -206,6 +206,10 @@ pub struct Stats {
     /// D8 per-file cache effectiveness.
     pub cache_hits: usize,
     pub cache_misses: usize,
+    /// Cache entries this binary can never read (another generation, or the flat
+    /// pre-generation layout), deleted at scan start (D77), and their bytes.
+    pub cache_evicted_entries: usize,
+    pub cache_evicted_bytes: u64,
     pub retrieval: crate::matchtree::RetrievalStats,
     /// Total physical lines across all scanned source files (§6.1 metric base).
     pub total_lines: usize,

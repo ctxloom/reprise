@@ -132,7 +132,8 @@ touched/untouched members.
 ### The baseline is a git ref — never a file
 
 Adoption is zero-setup: `check` scans the base ref itself for comparison state
-(cached transiently under `.reprise/`, keyed by commit), so pre-existing
+(cached transiently under `.reprise/`, keyed by commit, the 8 most recently used
+kept), so pre-existing
 duplication is exempt automatically and only *new or worsened* duplication
 gates. There is no baseline file, no derived artifact in VCS — the codebase's
 own history is the acceptance record.

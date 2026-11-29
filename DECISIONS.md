@@ -2344,3 +2344,40 @@ A leaf still renders as its label alone. Presentation only. The group fingerprin
 hash of the template tree, never of this string. A full ctxloom scan before and after differs in
 527 `template` strings and nothing else (members, tiers, fingerprints, values, stats).
 `tests/template_render.rs` pins it.
+
+## D77 — Caches are bounded: generation directories, and an LRU base-state set (2026-11-28)
+
+**The defect.** Nothing ever deleted a cache file. `.reprise/cache/` entries are named by a hash
+that folds `EXTRACTION_VERSION`, so after a bump the old entries can never hit again, but they
+stay: 2.6 GB of them had to be deleted by hand. `.reprise/base-state/` gains one snapshot per
+(base commit, config) that `check` sees: 707 files, 4.2 GB, in one checkout.
+
+**Per-file cache: generation directories.** Entries live in `.reprise/cache/g<16 hex>/`, where
+the generation is the xxh3-64 of the version legs alone (`cache::VersionLegs`: extraction version,
+fingerprint scheme, crate version, grammar versions, IR scheme; the same legs `check`'s base-state
+key folds, now one struct). At the start of every scan with the cache enabled,
+`cache::evict_stale` deletes every other generation directory and every flat
+`<32 hex>.bin`/`.tmp` file from the old layout, and nothing else: only names reprise writes,
+symlinks never followed, every failure ignored. Counted in `stats.cache_evicted_entries` and
+`stats.cache_evicted_bytes`. A file name cannot reveal which version wrote it, so a generation
+directory is the only way to know what is stale without reading every entry. Config legs
+(normalizer, keep-list, thresholds) stay in the entry key, not the generation, so an `ir` and a
+`historical` scan of one repo share the cache and do not evict each other.
+
+**Base state: least recently used, by count.** `check` keeps at most `[cache] base_state_entries`
+(default 8) snapshots, by mtime, which a cache hit refreshes; the rest are deleted whenever it
+writes a new one. `0` keeps none. A count rather than a size or an age: the working set is a
+handful of base commits (the merge-base, a pinned ref, a few PR bases); a snapshot's size scales
+with the repository (an estimated 6 MB each in that checkout: 4.2 GB over 707 files), so a count bounds disk at a
+predictable multiple of one snapshot; and an age bound lets a burst of checks grow without limit.
+
+**Measured** (`out-polish/item5-eviction-measure.txt`, a copy of `src/` and `crates/` at
+327e303, 109 files): the old flat layout holds 109 entries (15.4 MB). A scan by this build
+evicts all 109 (15,517,493 bytes) and writes generation `g1935f29f3ee80e69`. A warm rescan hits
+109 of 109 and evicts nothing. A build with `EXTRACTION_VERSION` 11 evicts those 109 and writes
+`gc34546d2a7cee5ad`; only the live generation is ever on disk.
+
+**Limits.** Two reprise versions scanning one repo alternately evict each other's generation:
+every scan is then cold, never wrong. Within one generation, entries for file contents that no
+longer exist (edited files) still accumulate until the next version bump. The switch to
+generation directories itself costs one cold scan.

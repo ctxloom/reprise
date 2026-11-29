@@ -306,37 +306,14 @@ fn unit_for_member<'a>(us: &[&'a UnitSummary], m: &Member) -> Option<&'a UnitSum
         .min_by_key(|u| u.line_span.1 - u.line_span.0)
 }
 
-/// Version legs that MUST bust the base-state snapshot when they move — the
-/// exact set the per-file cache key folds in (`src/cache.rs`). The per-file
-/// cache invalidates on a grammar / extraction / IR-scheme / tool-version bump,
-/// but the base-state snapshot is loaded via `Baseline::load`, which validates
-/// ONLY `fingerprint_scheme`. So without these legs a bump serves a STALE
-/// snapshot whose fingerprints mismatch every current group → `baseline_matched`
-/// drops to 0 → every touched duplicate falsely reports `new` and CI fails
-/// (bold-yelp; spec §12: stale fingerprints must never feed baseline/drift
-/// comparisons). Held as a struct so the keying is unit-testable.
-#[derive(Clone)]
-struct VersionLegs<'a> {
-    extraction: u32,
-    fingerprint_scheme: u32,
-    pkg_version: &'a str,
-    grammars: &'a [&'a str],
-    ir_scheme: u32,
-}
-
-impl VersionLegs<'static> {
-    /// The legs this binary was built with — REUSING the same constants the
-    /// per-file cache keys on, never hardcoded (they move independently).
-    fn current() -> Self {
-        VersionLegs {
-            extraction: crate::cache::EXTRACTION_VERSION,
-            fingerprint_scheme: crate::fingerprint::FINGERPRINT_SCHEME,
-            pkg_version: env!("CARGO_PKG_VERSION"),
-            grammars: crate::cache::GRAMMAR_VERSIONS,
-            ir_scheme: crate::ir::kind::SCHEME_VERSION,
-        }
-    }
-}
+// Version legs that MUST bust the base-state snapshot when they move — the
+// exact set the per-file cache folds in ([`crate::cache::VersionLegs`]). The
+// base-state snapshot is loaded via `Baseline::load`, which validates ONLY
+// `fingerprint_scheme`. So without these legs a bump serves a STALE snapshot
+// whose fingerprints mismatch every current group → `baseline_matched` drops to
+// 0 → every touched duplicate falsely reports `new` and CI fails (bold-yelp;
+// spec §12: stale fingerprints must never feed baseline/drift comparisons).
+use crate::cache::VersionLegs;
 
 /// Base-state snapshot cache signature: the config Debug plus every version leg
 /// the per-file cache folds in (bold-yelp). A bump to any leg changes the key,
@@ -345,15 +322,7 @@ fn base_state_cfg_sig(cfg: &Config, legs: &VersionLegs) -> u64 {
     let mut buf = Vec::new();
     buf.extend_from_slice(format!("{cfg:?}").as_bytes());
     buf.push(0);
-    buf.extend_from_slice(&legs.extraction.to_le_bytes());
-    buf.extend_from_slice(&legs.fingerprint_scheme.to_le_bytes());
-    buf.extend_from_slice(legs.pkg_version.as_bytes());
-    buf.push(0);
-    for v in legs.grammars {
-        buf.extend_from_slice(v.as_bytes());
-        buf.push(0);
-    }
-    buf.extend_from_slice(&legs.ir_scheme.to_le_bytes());
+    legs.write(&mut buf);
     xxhash_rust::xxh3::xxh3_64(&buf)
 }
 
@@ -382,24 +351,49 @@ fn base_state(root: &Path, cfg: &Config, base: &str) -> anyhow::Result<(Baseline
     );
     let sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_string();
     let cfg_sig = base_state_cfg_sig(cfg, &VersionLegs::current());
-    let cache_path = root
-        .join(".reprise")
-        .join("base-state")
-        .join(format!("{sha}-{cfg_sig:016x}.json"));
-    if cfg.cache.enabled
-        && let Ok(b) = Baseline::load(&cache_path)
-    {
+    let state_dir = root.join(".reprise").join("base-state");
+    let cache_path = state_dir.join(format!("{sha}-{cfg_sig:016x}.json"));
+    let keep = cfg.cache.base_state_entries;
+    let cached = cfg.cache.enabled && keep > 0;
+    if cached && let Ok(b) = Baseline::load(&cache_path) {
+        // Recency for the LRU bound: a hit is a use.
+        if let Ok(f) = std::fs::File::options().write(true).open(&cache_path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
         return Ok((b, "base-scan (cached)".to_string()));
     }
     let base_src =
         crate::source::GitSource::new(root, crate::source::GitRev::Ref(sha.clone()), cfg)?;
     let base_report = crate::scan_source(&base_src, cfg)?;
     let b = crate::baseline::create(&base_report, root);
-    if cfg.cache.enabled {
-        let _ = std::fs::create_dir_all(cache_path.parent().unwrap());
+    if cached {
+        let _ = std::fs::create_dir_all(&state_dir);
         let _ = b.save(&cache_path);
+        prune_base_states(&state_dir, keep);
     }
     Ok((b, "base-scan".to_string()))
+}
+
+/// Keep the `keep` most recently used base-state snapshots in `dir` (by mtime, which a
+/// hit refreshes) and delete the rest (D77). Only `*.json` files are considered; failures
+/// are ignored — the cache is transient, and a lost snapshot is one rescan.
+fn prune_base_states(dir: &Path, keep: usize) {
+    let Ok(it) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut snaps: Vec<(std::time::SystemTime, std::path::PathBuf)> = it
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| {
+            let m = e.path().symlink_metadata().ok().filter(|m| m.is_file())?;
+            Some((m.modified().ok()?, e.path()))
+        })
+        .collect();
+    // Newest first; ties broken by name so the order is deterministic.
+    snaps.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, path) in snaps.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 pub fn run(

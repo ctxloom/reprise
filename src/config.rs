@@ -133,6 +133,9 @@ pub struct CacheCfg {
     /// (keys are relative-path + content, identical for unchanged files).
     #[serde(skip)]
     pub shared_root: Option<std::path::PathBuf>,
+    /// `check`'s base-state snapshots kept under `.reprise/base-state/`, least recently used
+    /// evicted (D77). `0` keeps none: every `check` rescans its base ref.
+    pub base_state_entries: usize,
 }
 
 impl Default for CacheCfg {
@@ -140,6 +143,7 @@ impl Default for CacheCfg {
         CacheCfg {
             enabled: true,
             shared_root: None,
+            base_state_entries: 8,
         }
     }
 }

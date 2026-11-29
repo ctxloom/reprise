@@ -149,11 +149,13 @@ construction; the evidence is the shared rare-callee list).
 
 ## `[cache]`
 
-New section (D19) — the version-keyed on-disk index under `.reprise/cache/`.
+New section (D19) — the version-keyed on-disk index under `.reprise/cache/`, and `check`'s
+base-state snapshots under `.reprise/base-state/`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `true` | Enable the per-file cache (spec §4). The cache key includes the fingerprint-scheme version, crate version, grammar versions, and extraction-relevant config, so a tool/grammar upgrade invalidates it automatically. Set `false` to force cold scans (perf comparison). The cache directory writes its own `.gitignore` (`*`), so scanned repos need no `.gitignore` edit. |
+| `enabled` | bool | `true` | Enable the per-file cache (spec §4). The cache key includes the fingerprint-scheme version, crate version, grammar versions, and extraction-relevant config, so a tool/grammar upgrade invalidates it automatically. Entries live in a generation directory, `.reprise/cache/g<16 hex>/`, named by the version legs alone (extraction version, fingerprint scheme, crate version, grammar versions, IR scheme); every scan with the cache enabled deletes the other generations, so an upgrade never strands the old cache (D77, counted in `stats.cache_evicted_entries` / `cache_evicted_bytes`). Config does not name the generation: scans under different configs share it. Set `false` to force cold scans (perf comparison); nothing is then evicted either. The cache directory writes its own `.gitignore` (`*`), so scanned repos need no `.gitignore` edit. |
+| `base_state_entries` | int | `8` | How many base-state snapshots `check` keeps (one per base commit and config). The least recently used beyond this are deleted when `check` writes a new one; a cache hit counts as a use (D77). `0` keeps none: every `check` rescans its base ref. |
 
 ## `[memory]`
 
