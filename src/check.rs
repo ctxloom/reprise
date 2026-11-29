@@ -904,15 +904,13 @@ deleted file mode 100644
         let mut ext = base.clone();
         ext.extraction = "00000000000000000000000000000000";
 
-        // Every leg the per-file cache keys on must also move the base-state key,
-        // or a rebuild from other sources serves a stale snapshot.
-        for (leg, v) in [("extraction", &ext)] {
-            assert_ne!(
-                sig,
-                base_state_cfg_sig(&cfg, v),
-                "version leg `{leg}` is not folded into the base-state cache key"
-            );
-        }
+        // The leg the per-file cache keys on must also move the base-state key, or a
+        // rebuild from other sources serves a stale snapshot.
+        assert_ne!(
+            sig,
+            base_state_cfg_sig(&cfg, &ext),
+            "the extraction source hash is not folded into the base-state cache key"
+        );
         // Same legs ⇒ same key: a genuinely-warm snapshot still hits.
         assert_eq!(sig, base_state_cfg_sig(&cfg, &VersionLegs::current()));
     }

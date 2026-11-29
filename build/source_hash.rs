@@ -83,7 +83,10 @@ fn quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// The digest of `files` (relative path, bytes) and `grammars`, in the order given.
-pub fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>, grammars: &[String]) -> u128 {
+pub fn digest<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    grammars: &[String],
+) -> u128 {
     let mut h = Xxh3::new();
     let mut field = |bytes: &[u8]| {
         h.update(&(bytes.len() as u64).to_le_bytes());

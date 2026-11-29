@@ -59,7 +59,11 @@ fn changing_adding_or_renaming_a_src_file_changes_the_hash() {
     let edited = [TREE[0], ("a.rs", "pub fn a() { }\n"), TREE[2]];
     assert_ne!(hash(crate_root(&edited, LOCK).path()), base, "edit");
     let added = [TREE[0], TREE[1], TREE[2], ("frontend/snapshots/x.snap", "")];
-    assert_ne!(hash(crate_root(&added, LOCK).path()), base, "added non-.rs file");
+    assert_ne!(
+        hash(crate_root(&added, LOCK).path()),
+        base,
+        "added non-.rs file"
+    );
     let renamed = [TREE[0], ("b.rs", TREE[1].1), TREE[2]];
     assert_ne!(hash(crate_root(&renamed, LOCK).path()), base, "rename");
     // A byte moved across the path/content boundary is a different input.
@@ -98,7 +102,10 @@ fn the_real_lockfile_yields_the_runtime_and_every_grammar() {
             checked += 1;
         }
     }
-    assert!(checked >= 7, "found only {checked} tree-sitter dependencies in Cargo.toml");
+    assert!(
+        checked >= 7,
+        "found only {checked} tree-sitter dependencies in Cargo.toml"
+    );
 }
 
 #[test]
