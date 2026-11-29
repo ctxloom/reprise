@@ -112,12 +112,17 @@ silently dropping true positives.
 Best-effort inliner (spec §5.4): converges "caller uses helper" with "author
 reimplemented the helper's body inline."
 
+An `inline-assisted` group is scored on **source-present text only** (D72): its
+`token_count`, `value`, divergence and similarity count the members' own code, never
+the spliced callee body, which exists once in the source however many callers splice it.
+
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `true` | Enable inline-variant fingerprinting (the `inline-assisted` tier). |
 | `max_callee_tokens` | int | `120` | Inline only callees at or below this many tokens, measured on the **raw** (pre-fold) body — folding under-reports the mass a splice inserts (D18). |
 | `max_depth` | int | `2` | Maximum inline recursion depth. |
 | `max_candidates` | int | `3` | Skip a call site with more than this many resolution candidates (after the same-file → same-dir → repo-wide preference filter). Ambiguity-skip counts appear in scan stats. |
+| `min_caller_tokens` | int | the unit floor (`min_unit_tokens_ir`, or `min_unit_tokens` on the historical path) | Caller-own floor for an `inline-assisted` match. Text the inliner splices in may help two units **align**, but only source-present (caller-written) text is evidence: the larger side's distinct caller-own aligned tokens must reach this, so two thin callers of one helper no longer match on the helper's body. The larger side, so a thin caller still matches a copy with the helper's body written out. `0` disables the gate. Rejections are counted in `stats.retrieval.inline_caller_floor_rejected`; pairs whose divergence over source-present text alone exceeds `max_divergence` are rejected too (`inline_source_divergence_rejected`). D72. |
 
 ## `[api_profile]`
 

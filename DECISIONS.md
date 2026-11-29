@@ -2171,3 +2171,45 @@ un-gated, it is un-indexed and cannot be a member of anyone's group. Under `acce
 stay fully covered and every finding still REPORTS as info, so `scan` and `check` both keep showing
 them. If field use turns up people who want the duplication waived while IU still gates, that split
 is what would justify a second marker.
+
+## D72 — inline-assisted groups score source-present text only (2026-11-28)
+
+**The finding.** Three reviewers hand-labelled 604 findings on two repos (reprise self-scan,
+ctxloom). Of the 65 labelled `inline-assisted` groups, 1 was strong, 31 marginal, 33 incidental.
+The incidental ones were thin callers matched on a helper body both had spliced: ctxloom g1 was
+370 tokens / value 1850, of which 23 tokens were the callers' own (93% the same callee). The text
+a shared helper contributes exists **once** in the source, yet it was counted as matched on both
+sides — in `token_count`, in `value`, and in the divergence denominator, which it diluted.
+`max_callee_tokens` bounds one callee's size, not how much of a match it supplies, so it never
+caught this.
+
+**Decision.** Spliced text may help two members *align*, but contributes nothing to a group's
+size, value or similarity:
+- The inliner tags every spliced callee node with its origin (`tree::SPLICED_BIT` on `span.0`,
+  carrying the callee unit; arguments substituted for parameters keep caller spans and stay
+  caller-own). No new `NormNode` field, so the 64-byte pin holds; spans never enter the merkle hash.
+- `au::anti_unify` splits aligned nodes by origin (`au::OriginCounts`) and reports
+  `source_divergence`: caller-own hole mass over a basis without the nodes spliced on both sides.
+- An inline pair is accepted only if the larger side's distinct caller-own aligned tokens reach
+  `[inline] min_caller_tokens` (default the unit floor) and its `source_divergence` is within
+  `max_divergence`. The **larger** side, so detection is kept: a thin caller of a helper still
+  matches a copy with the body written out, which is all caller-own
+  (`written_out_vs_thin_helper_call_still_groups`). A min-side rule loses exactly that case.
+- `token_count` of an inline-assisted group **is** its source-present token count (no parallel
+  field); `value` is scaled by the caller-own share (`group::caller_value_tokens`); `divergence`
+  is the source-present divergence, so the reported similarity is too.
+
+**Measured** (labels matched by member set, `out-inline-accounting/` phase-1 artifacts, then
+reproduced byte-identically by the landed code): 0 strong lost; 32 of 33 labelled incidental and
+19 of 31 labelled marginal `inline-assisted` groups no longer reported as such; the surviving
+strong g2 (`reassign_stmts`) reports 295 source-present tokens instead of 398. Strong share in
+the top 20% by value: reprise 14/24 → 17/22, ctxloom-other 20/52 → 35/43. Inline groups 53 → 7
+(ctxloom), 12 → 6 (reprise). bench-mutations unchanged in every class, including
+`t4-inline-helper` 2/2 and `t4-mutual-recursion` 2/2.
+
+**Rejected.** Dropping inline groups whose members already group without inlining (yield 1); an
+"uninlined base divergence" gate (kills the Type-3-behind-a-helper case the tier exists for);
+a min-side caller floor (same).
+
+**Limits.** A caller-own node at a byte offset of 2 GiB or more would read as spliced. The
+rendered template still shows the callee's text where both sides spliced it.

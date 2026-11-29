@@ -1240,13 +1240,32 @@ pub fn scan_source(
             tier: ng.tier,
             // Spec §2/§6.1: the AU template hash is the group's stable key.
             fingerprint: fingerprint::hex(ng.template_hash),
-            token_count: ng.template_tokens,
+            // Source-present scoring (D72): an inline group's size, value and divergence
+            // (hence similarity) stand on caller-own text only; spliced callee text helped
+            // align the members but scores nothing.
+            token_count: if ng.tier == Tier::InlineAssisted {
+                ng.caller_tokens.min(ng.template_tokens)
+            } else {
+                ng.template_tokens
+            },
             value: group::consolidation_value(
                 &member_refs,
-                group::substantive_tokens(ng.template_tokens, ng.template_boilerplate),
+                if ng.tier == Tier::InlineAssisted {
+                    group::caller_value_tokens(
+                        group::substantive_tokens(ng.template_tokens, ng.template_boilerplate),
+                        ng.caller_tokens,
+                        ng.aligned_tokens,
+                    )
+                } else {
+                    group::substantive_tokens(ng.template_tokens, ng.template_boilerplate)
+                },
             ),
             note: None,
-            divergence: ng.divergence,
+            divergence: if ng.tier == Tier::InlineAssisted {
+                ng.source_divergence
+            } else {
+                ng.divergence
+            },
             template: Some(ng.template),
             inline_chain: (!ng.inline_chains.is_empty()).then_some(ng.inline_chains),
             members: member_refs.iter().map(|u| group::member_of(u)).collect(),

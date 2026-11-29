@@ -1053,7 +1053,9 @@ fn splice_body(def_idx: usize, args: Vec<NormNode>, ctx: &mut Ctx) -> Vec<NormNo
         "a Def always has a body field — DefTable::build only admits units where \
          the projection's body_child_count resolved",
     );
-    let body = substitute(raw_body.clone(), &map, ctx.shapes, *EMPTY_KIND);
+    let mut raw_body = raw_body.clone();
+    raw_body.tag_spliced(def.unit_idx as u32);
+    let body = substitute(raw_body, &map, ctx.shapes, *EMPTY_KIND);
     // Charge the budget after substitution (so duplicated argument subtrees are
     // counted) but before recursing, so a nested splice's own budget check sees
     // this splice's cost. Overshoot note: the check in `resolve_policy` runs

@@ -136,6 +136,17 @@ pub fn build_inline_exact_groups(
             .iter()
             .filter_map(|&i| units[i].chain_line())
             .collect();
+        // Source-present caller floor (D72): the members' trees are identical, so every node
+        // aligns and a pair's caller-own evidence is the larger side's own count — the
+        // group clears the floor iff its largest member does (every member pairs with it).
+        let caller_tokens = members
+            .iter()
+            .map(|&i| own_tokens(&units[i]))
+            .max()
+            .unwrap_or(0);
+        if caller_tokens < cfg.inline_caller_floor() {
+            continue;
+        }
         let member_refs: Vec<&Unit> = base_members.iter().map(|&i| &units[i]).collect();
         let token_count = units[members[0]].token_count;
         out.push((
@@ -144,14 +155,18 @@ pub fn build_inline_exact_groups(
                 tier: Tier::InlineAssisted,
                 // The bucket's shared hash: the converged (inlined) form.
                 fingerprint: crate::fingerprint::hex(units[members[0]].fingerprint),
-                token_count,
+                token_count: caller_tokens.min(token_count),
                 value: consolidation_value(
                     &member_refs,
                     // Same dual-source rule; a variant can be the bucket
                     // representative, which is why variants carry this field too.
-                    substantive_tokens(
+                    caller_value_tokens(
+                        substantive_tokens(
+                            token_count,
+                            unit_boilerplate(digests, members[0], &units[members[0]], li),
+                        ),
+                        caller_tokens,
                         token_count,
-                        unit_boilerplate(digests, members[0], &units[members[0]], li),
                     ),
                 ),
                 note: None,
@@ -180,6 +195,23 @@ fn unit_boilerplate(
         Some(d) => d[idx].boilerplate_mass,
         None => crate::ir::substance::boilerplate_mass(unit.tree.expect_resident(), li),
     }
+}
+
+/// A unit's caller-own token count: a variant's `own_tokens`, a plain unit's whole tree.
+fn own_tokens(unit: &Unit) -> u32 {
+    unit.variant
+        .as_ref()
+        .map_or(unit.token_count, |t| t.own_tokens)
+}
+
+/// Source-present ranking weight (D72): scale a group's substantive tokens by its caller-own
+/// share (`caller_tokens / total`, capped at 1), so mass spliced in from a shared callee
+/// does not rank. Ranking-only, hash-neutral — like `substantive_tokens`.
+pub fn caller_value_tokens(substantive: u32, caller_tokens: u32, total: u32) -> u32 {
+    if total == 0 || caller_tokens >= total {
+        return substantive;
+    }
+    ((u64::from(substantive) * u64::from(caller_tokens)) / u64::from(total)).max(1) as u32
 }
 
 pub fn member_of(unit: &Unit) -> Member {

@@ -344,7 +344,7 @@ and `weak-similarity` **never** fail CI regardless of `fail_on`.
 | `internal-repeat` | intra-function | One function contains ≥3 near-identical statement groups — extract a loop or helper. |
 | `exact-region` | Type-2 sub-unit | An exact normalized run shared across units below whole-function scope. |
 | `near-normalized` | Type-3 | Near-miss: members share an anti-unification template with a bounded number of factorable holes. |
-| `inline-assisted` | Type-4 (helper) | Match found only after inlining a called helper — an existing helper reimplemented inline. |
+| `inline-assisted` | Type-4 (helper) | Match found only after inlining a called helper — an existing helper reimplemented inline. The spliced helper body only aligns the members; size, value and similarity count source-present code alone. |
 | `api-profile` | Type-4 (suspicion) | Two functions call the same rare helpers in similar contexts — same task, likely reimplemented. Suspicion-only; never fails CI. |
 | `weak-similarity` | — | Near-miss over the hole budget or with non-factorable holes; shown only with `--verbose`, never fails CI. |
 

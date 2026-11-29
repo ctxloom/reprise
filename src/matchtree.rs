@@ -42,6 +42,14 @@ pub struct NearGroup {
     pub divergence: f64,
     /// Inline chains of the participating variants (InlineAssisted only).
     pub inline_chains: Vec<String>,
+    /// Caller-own evidence of the representative pair (`au::OriginCounts::caller_tokens`)
+    /// and its aligned total. For InlineAssisted these are the group's source-present
+    /// size and the ranking discount (`group::caller_value_tokens`); plain tiers carry no
+    /// spliced text and report `template_tokens` instead.
+    pub caller_tokens: u32,
+    pub aligned_tokens: u32,
+    /// Max `source_divergence` over the group's pairs (the `divergence` analog).
+    pub source_divergence: f64,
 }
 
 #[derive(Default, Debug, Clone, serde::Serialize)]
@@ -67,6 +75,12 @@ pub struct RetrievalStats {
     pub htree_rejected: usize,
     /// Pairs that cleared every filter but exceeded `max_divergence` at anti_unify.
     pub divergence_rejected: usize,
+    /// Inline-pair verify survivors rejected because their caller-own aligned evidence
+    /// (`au::OriginCounts::caller_tokens`) fell below `Config::inline_caller_floor`.
+    pub inline_caller_floor_rejected: usize,
+    /// Inline-pair survivors whose source-present divergence
+    /// (`au::AuOutcome::source_divergence`) exceeded `max_divergence`.
+    pub inline_source_divergence_rejected: usize,
     /// Pairs that cleared the filter cascade AND the divergence gate (counted at the
     /// one point — pre-acceptance — for both the plain and the inline path, so it is
     /// the true verify-survivor count, not the post-acceptance subset).
@@ -523,6 +537,18 @@ fn near_groups_for_lang(
         // Near-normalized acceptance criteria; no weak demotion — a weak
         // inline match is noise, not a verbose-only finding.
         if outcome.holes.len() > cfg.thresholds.max_holes as usize || !outcome.factorable {
+            continue;
+        }
+        // Source-present scoring (D72): the match must stand on caller-own text, not on
+        // a callee body both sides spliced (text that exists once).
+        if outcome.origin.caller_tokens() < cfg.inline_caller_floor() {
+            stats.inline_caller_floor_rejected += 1;
+            continue;
+        }
+        // Similarity must stand on source-present text too: holes count only caller-own
+        // nodes, and the basis drops text spliced on both sides.
+        if outcome.source_divergence > cfg.thresholds.max_divergence {
+            stats.inline_source_divergence_rejected += 1;
             continue;
         }
         let (ua, ub) = (reps[i].unit_idx, reps[j].unit_idx);
@@ -1459,6 +1485,7 @@ fn build_groups(
         members: Vec<usize>,
         best: Option<AuOutcome>,
         max_div: f64,
+        max_src_div: f64,
         chains: Vec<String>,
     }
     let mut by_root: BTreeMap<usize, Acc> = BTreeMap::new();
@@ -1468,6 +1495,7 @@ fn build_groups(
             members: Vec::new(),
             best: None,
             max_div: 0.0,
+            max_src_div: 0.0,
             chains: Vec::new(),
         });
         for member in [p.a, p.b] {
@@ -1481,6 +1509,7 @@ fn build_groups(
             }
         }
         entry.max_div = entry.max_div.max(p.outcome.divergence);
+        entry.max_src_div = entry.max_src_div.max(p.outcome.source_divergence);
         let better = entry
             .best
             .as_ref()
@@ -1506,6 +1535,9 @@ fn build_groups(
                 template_boilerplate: crate::ir::substance::boilerplate_mass(&best.template, li),
                 divergence: acc.max_div,
                 inline_chains: acc.chains,
+                caller_tokens: best.origin.caller_tokens(),
+                aligned_tokens: best.origin.aligned(),
+                source_divergence: acc.max_src_div,
             }
         })
         .collect()

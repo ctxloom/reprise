@@ -11,7 +11,7 @@ use crate::intern::{Field, Kind, LSym, LabelInterner};
 use crate::lang::LanguageProfile;
 use crate::tree::{Label, NormNode};
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -40,16 +40,70 @@ pub struct Hole {
     /// renaming discovered post hoc) and synthetic loop-machinery gaps
     /// (`__has_next`/`__next` — canonicalization artifacts, not divergence).
     pub counted: bool,
+    /// Caller-own (source-present, not spliced) nodes among `tokens_a`/`tokens_b`.
+    pub own_a: u32,
+    pub own_b: u32,
+}
+
+/// Aligned (matched, non-hole) template nodes split by where each side's text came
+/// from (source-present scoring, D72): `own_own` both caller-own, `own_spliced` one side
+/// caller-own and the other spliced callee text (the Type-3-behind-helper evidence),
+/// `same_callee` both sides spliced from the SAME callee unit (text that exists once in
+/// the source, so it is no evidence of duplication), `diff_callee` both spliced from
+/// different callees.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OriginCounts {
+    pub own_own: u32,
+    pub own_spliced: u32,
+    pub same_callee: u32,
+    pub diff_callee: u32,
+    /// Distinct caller-own source spans aligned on side a / side b. A parameter's
+    /// argument subtree is cloned at every use site in the spliced body, so the raw
+    /// counts above can count one caller token several times; these cannot.
+    pub own_a_distinct: u32,
+    pub own_b_distinct: u32,
+}
+
+impl OriginCounts {
+    fn record(&mut self, a: &NormNode, b: &NormNode) {
+        use crate::tree::spliced_origin;
+        match (spliced_origin(a.span), spliced_origin(b.span)) {
+            (None, None) => self.own_own += 1,
+            (Some(x), Some(y)) if x == y => self.same_callee += 1,
+            (Some(_), Some(_)) => self.diff_callee += 1,
+            _ => self.own_spliced += 1,
+        }
+    }
+    /// The caller-own evidence of a match: the LARGER side's distinct caller-own aligned
+    /// nodes. The larger side, so a thin caller of an extracted helper still matches a
+    /// hand-inlined copy (that copy is all caller-own) — the Type-3 case the inline tier
+    /// exists for; distinct, so an argument cloned into every parameter use counts once.
+    pub fn caller_tokens(&self) -> u32 {
+        self.own_a_distinct.max(self.own_b_distinct)
+    }
+    /// All aligned (non-hole) template nodes.
+    pub fn aligned(&self) -> u32 {
+        self.own_own + self.own_spliced + self.same_callee + self.diff_callee
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct AuOutcome {
+    /// The aligned nodes split by origin — the source-present evidence of the match.
+    pub origin: OriginCounts,
     pub template: NormNode,
     pub template_tokens: u32,
     pub holes: Vec<Hole>,
     pub divergence: f64,
+    /// `divergence` over source-present text only: hole mass counts only caller-own
+    /// nodes, and the basis drops aligned nodes that are spliced on BOTH sides. Equal to
+    /// `divergence` for plain (unexpanded) pairs.
+    pub source_divergence: f64,
     pub factorable: bool,
 }
+
+/// Distinct caller-own `(span, kind)` nodes on one side of an alignment.
+type OwnSpans = HashSet<((u32, u32), Kind)>;
 
 struct Ctx<'a> {
     /// The historical `LanguageProfile`, consulted ONLY on the historical path (`ir == false`,
@@ -101,9 +155,32 @@ struct Ctx<'a> {
     /// `hashes`); this now saves only the re-slice and re-sort for a subtree that several
     /// DP CELLS of the similarity matrix ask about.
     memo: HashMap<usize, (u128, Rc<Vec<u128>>)>,
+    /// Aligned-node origin tally (see [`OriginCounts`]).
+    origin: OriginCounts,
+    /// Whether either input carries spliced callee text. Only then does origin
+    /// accounting need the per-side distinct-span sets and per-hole origin walks; an
+    /// unexpanded pair is caller-own throughout, so its counts follow from the totals.
+    spliced: bool,
+    /// Distinct caller-own `(span, kind)` aligned on side a / side b (filled only when
+    /// `spliced`).
+    own_spans: (OwnSpans, OwnSpans),
 }
 
 impl Ctx<'_> {
+    /// Tally one aligned (matched, non-hole) node pair by origin.
+    fn record(&mut self, a: &NormNode, b: &NormNode) {
+        self.origin.record(a, b);
+        if !self.spliced {
+            return;
+        }
+        if crate::tree::spliced_origin(a.span).is_none() {
+            self.own_spans.0.insert((a.span, a.kind));
+        }
+        if crate::tree::spliced_origin(b.span).is_none() {
+            self.own_spans.1.insert((b.span, b.kind));
+        }
+    }
+
     fn node_info(&mut self, node: &NormNode) -> (u128, Rc<Vec<u128>>) {
         let key = std::ptr::from_ref(node) as usize;
         if let Some((exact, vec)) = self.memo.get(&key) {
@@ -139,6 +216,16 @@ impl Ctx<'_> {
     /// D1 token count via the memo (one MaskedAll hash per node).
     fn tokens(&mut self, node: &NormNode) -> u32 {
         self.node_info(node).1.len() as u32
+    }
+
+    /// Caller-own (not spliced) nodes in `node`'s subtree; the whole subtree when the
+    /// pair carries no spliced text.
+    fn own_tokens(&mut self, node: &NormNode) -> u32 {
+        if self.spliced {
+            node.origin_split().0
+        } else {
+            self.tokens(node)
+        }
     }
 
     fn is_machinery(&mut self, node: &NormNode) -> bool {
@@ -220,8 +307,19 @@ pub fn anti_unify(
         hashes,
         index,
         memo: HashMap::new(),
+        origin: OriginCounts::default(),
+        spliced: a.has_spliced() || b.has_spliced(),
+        own_spans: Default::default(),
     };
     let template = au(a, b, &mut ctx);
+    let mut origin = ctx.origin;
+    if ctx.spliced {
+        origin.own_a_distinct = ctx.own_spans.0.len() as u32;
+        origin.own_b_distinct = ctx.own_spans.1.len() as u32;
+    } else {
+        origin.own_a_distinct = origin.own_own;
+        origin.own_b_distinct = origin.own_own;
+    }
     let template_tokens = template.token_count();
     let holes: Vec<Hole> = {
         let mut hs: Vec<(u32, Hole)> = ctx.holes.into_values().collect();
@@ -238,13 +336,26 @@ pub fn anti_unify(
     } else {
         f64::from(sub_tokens) / (2.0 * f64::from(template_tokens))
     };
+    let own_sub: u32 = holes
+        .iter()
+        .filter(|h| h.counted)
+        .map(|h| h.own_a + h.own_b)
+        .sum();
+    let basis = template_tokens.saturating_sub(origin.same_callee + origin.diff_callee);
+    let source_divergence = if basis == 0 {
+        1.0
+    } else {
+        f64::from(own_sub) / (2.0 * f64::from(basis))
+    };
     let factorable = holes.iter().all(|h| h.factorable);
     let holes: Vec<Hole> = holes.into_iter().filter(|h| h.counted).collect();
     AuOutcome {
+        origin,
         template,
         template_tokens,
         holes,
         divergence,
+        source_divergence,
         factorable,
     }
 }
@@ -271,6 +382,7 @@ fn au(a: &NormNode, b: &NormNode, ctx: &mut Ctx) -> NormNode {
         && ctx.is_loop_core(ub)
         && let Some(body) = crate::lang::child_field(ub, "body")
     {
+        ctx.record(a, b);
         let children = au_list(&ua.children, &body.children, ctx);
         return NormNode::with_kind(*REPEAT, None, a.span, children);
     }
@@ -278,6 +390,7 @@ fn au(a: &NormNode, b: &NormNode, ctx: &mut Ctx) -> NormNode {
         && ctx.is_loop_core(ua)
         && let Some(body) = crate::lang::child_field(ua, "body")
     {
+        ctx.record(a, b);
         let children = au_list(&body.children, &ub.children, ctx);
         return NormNode::with_kind(*REPEAT, None, a.span, children);
     }
@@ -304,6 +417,8 @@ fn au(a: &NormNode, b: &NormNode, ctx: &mut Ctx) -> NormNode {
         flatten_operands(a, a.kind, a.children[1].kind, &mut ops_a);
         flatten_operands(b, b.kind, b.children[1].kind, &mut ops_b);
         if ops_a.len() > 2 || ops_b.len() > 2 || ops_a.len() != ops_b.len() {
+            ctx.record(a, b);
+            ctx.record(&a.children[1], &b.children[1]);
             let mut children = vec![a.children[1].clone()];
             children.extend(au_list(&ops_a, &ops_b, ctx));
             let mut node = NormNode::with_kind(a.kind, a.field, a.span, children);
@@ -311,6 +426,7 @@ fn au(a: &NormNode, b: &NormNode, ctx: &mut Ctx) -> NormNode {
             return node;
         }
     }
+    ctx.record(a, b);
     let children = if ctx.is_list_kind(a.kind) || a.children.len() != b.children.len() {
         au_list(&a.children, &b.children, ctx)
     } else {
@@ -526,6 +642,7 @@ fn hole(a: &NormNode, b: &NormNode, ctx: &mut Ctx) -> NormNode {
                 && matches!(&a.label, Some(Label::Local(_)))
                 && matches!(&b.label, Some(Label::Local(_)));
             let (tokens_a, tokens_b) = (ctx.tokens(a), ctx.tokens(b));
+            let (own_a, own_b) = (ctx.own_tokens(a), ctx.own_tokens(b));
             ctx.holes.insert(
                 key,
                 (
@@ -533,6 +650,8 @@ fn hole(a: &NormNode, b: &NormNode, ctx: &mut Ctx) -> NormNode {
                     Hole {
                         tokens_a,
                         tokens_b,
+                        own_a,
+                        own_b,
                         factorable,
                         counted: !rename_only,
                     },
@@ -571,6 +690,8 @@ fn run_hole(gap_a: &[&NormNode], gap_b: &[&NormNode], ctx: &mut Ctx) -> NormNode
                 || (gap_b.is_empty() && gap_a.iter().all(|n| ctx.is_machinery(n)));
             let tokens_a = gap_a.iter().map(|n| ctx.tokens(n)).sum::<u32>();
             let tokens_b = gap_b.iter().map(|n| ctx.tokens(n)).sum::<u32>();
+            let own_a = gap_a.iter().map(|n| ctx.own_tokens(n)).sum::<u32>();
+            let own_b = gap_b.iter().map(|n| ctx.own_tokens(n)).sum::<u32>();
             ctx.holes.insert(
                 key,
                 (
@@ -578,6 +699,8 @@ fn run_hole(gap_a: &[&NormNode], gap_b: &[&NormNode], ctx: &mut Ctx) -> NormNode
                     Hole {
                         tokens_a,
                         tokens_b,
+                        own_a,
+                        own_b,
                         // Gap runs are whole child-list elements: statements or
                         // list items — mechanically consolidable.
                         factorable: true,

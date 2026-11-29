@@ -180,6 +180,13 @@ pub struct InlineCfg {
     /// Skip a call site with more than this many resolution candidates
     /// (after the same-file → same-dir → repo-wide preference filter).
     pub max_candidates: usize,
+    /// Caller-own floor for an inline-assisted match (source-present scoring): the larger
+    /// side's DISTINCT caller-own aligned tokens (`au::OriginCounts::caller_tokens`) must
+    /// reach this. Text spliced from the same callee on both sides exists once, so it is
+    /// not evidence of duplication; without this floor a shared helper's mass manufactures
+    /// clones between thin callers (the same failure `max_callee_tokens` guards). `None`
+    /// = the unit floor (`Config::min_unit_floor`); `Some(0)` disables the gate.
+    pub min_caller_tokens: Option<u32>,
 }
 
 impl Default for InlineCfg {
@@ -191,6 +198,7 @@ impl Default for InlineCfg {
             max_scc_depth: 1,
             max_expansion_nodes: 250_000,
             max_candidates: 3,
+            min_caller_tokens: None,
         }
     }
 }
@@ -555,6 +563,13 @@ impl Config {
     /// A non-IR language under `normalizer = "ir"` falls back to the historical
     /// normalizer (§9), so its units are uncompacted and this floor is marginally
     /// looser for them — an accepted edge of the capability-gap fallback.
+    /// Effective inline caller-own floor (`[inline] min_caller_tokens`, default the unit floor).
+    pub fn inline_caller_floor(&self) -> u32 {
+        self.inline
+            .min_caller_tokens
+            .unwrap_or_else(|| self.min_unit_floor())
+    }
+
     pub fn min_unit_floor(&self) -> u32 {
         if self.normalize.normalizer == Normalizer::Ir {
             self.thresholds.min_unit_tokens_ir

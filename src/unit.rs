@@ -24,6 +24,9 @@ pub struct VariantTag {
     pub expanded_fps: Vec<u128>,
     /// True when a mutual-recursion SCC partner was expanded (spec §5.4).
     pub scc: bool,
+    /// Distinct caller-own nodes in the variant tree (`NormNode::distinct_own_tokens`):
+    /// everything NOT spliced from a callee. The exact inline tier's caller-own measure.
+    pub own_tokens: u32,
 }
 
 /// A unit's canonical tree across the memory gate's two residency states
@@ -635,6 +638,7 @@ pub fn finish_variant(
     if fingerprint == base.fingerprint {
         return None;
     }
+    let own_tokens = tree.distinct_own_tokens();
     Some(Unit {
         file: base.file.clone(),
         lang: base.lang,
@@ -652,6 +656,7 @@ pub fn finish_variant(
             chain: Vec::new(),
             expanded_fps: Vec::new(),
             scc: false,
+            own_tokens,
         }),
     })
 }

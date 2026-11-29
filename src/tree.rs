@@ -69,7 +69,67 @@ impl NormNodeWire {
     }
 }
 
+/// Inline-origin tag (source-present scoring, D72): a node spliced in from a callee body
+/// by the inliner carries `span.0 = SPLICED_BIT | callee_unit_idx`. Its original
+/// callee-file offset is meaningless in the caller's coordinates anyway (the span names
+/// bytes in ANOTHER file), so the bit is free; argument subtrees substituted for
+/// parameters keep their caller spans, i.e. stay caller-own. Hash-neutral: spans never
+/// enter `fingerprint::merkle`. Keeps `NormNode` at its 64-byte pin; the cost is that a
+/// caller-own node at a byte offset of 2 GiB or more would read as spliced.
+pub const SPLICED_BIT: u32 = 1 << 31;
+
+/// The callee unit a node was spliced from, or `None` for caller-own text.
+pub fn spliced_origin(span: (u32, u32)) -> Option<u32> {
+    (span.0 & SPLICED_BIT != 0).then_some(span.0 & !SPLICED_BIT)
+}
+
 impl NormNode {
+    /// Tag this whole subtree as spliced from callee unit `unit_idx` (see [`SPLICED_BIT`]).
+    pub fn tag_spliced(&mut self, unit_idx: u32) {
+        self.span.0 = SPLICED_BIT | (unit_idx & !SPLICED_BIT);
+        for c in &mut self.children {
+            c.tag_spliced(unit_idx);
+        }
+    }
+
+    /// Distinct (span, kind) caller-own nodes in this subtree — the per-unit form of
+    /// `au::OriginCounts::own_*_distinct`, used where both trees are identical (exact tier).
+    pub fn distinct_own_tokens(&self) -> u32 {
+        fn go(n: &NormNode, set: &mut std::collections::HashSet<((u32, u32), Kind)>) {
+            if spliced_origin(n.span).is_none() {
+                set.insert((n.span, n.kind));
+            }
+            for c in &n.children {
+                go(c, set);
+            }
+        }
+        let mut set = std::collections::HashSet::new();
+        go(self, &mut set);
+        set.len() as u32
+    }
+
+    /// Whether any node in this subtree was spliced in by the inliner.
+    pub fn has_spliced(&self) -> bool {
+        spliced_origin(self.span).is_some() || self.children.iter().any(NormNode::has_spliced)
+    }
+
+    /// (caller-own nodes, spliced nodes) in this subtree.
+    pub fn origin_split(&self) -> (u32, u32) {
+        let mut own = 0;
+        let mut spl = 0;
+        if spliced_origin(self.span).is_some() {
+            spl += 1;
+        } else {
+            own += 1;
+        }
+        for c in &self.children {
+            let (o, s) = c.origin_split();
+            own += o;
+            spl += s;
+        }
+        (own, spl)
+    }
+
     /// Resolve this node (and its whole subtree) to the wire shape — the ids are
     /// resolved to their strings ONCE here (`Kind`/`Field` via their own
     /// process-global table, `Label::External`/`LitKept` via `label_interner`),

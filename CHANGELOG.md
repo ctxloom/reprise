@@ -11,6 +11,15 @@ deviation from the spec is in [`DECISIONS.md`](DECISIONS.md).
 The initial implementation, built in four phases against the Rev 9 spec
 (`docs/PLAN.md`). Not yet published to crates.io (license pending — DECISIONS.md D33).
 
+### Precision — measured against 604 hand-labelled findings
+- **Source-present scoring for `inline-assisted` (D72).** Code the inliner splices in
+  may align two members but scores nothing: a group's `token_count` is its
+  source-present (caller-own) token count, and its `value`, divergence and similarity
+  stand on that text alone. Two thin callers of one helper no longer match on the
+  helper's body (new `[inline] min_caller_tokens`, default the unit floor); a caller
+  still matches a copy with the helper's body written out. New stats:
+  `retrieval.inline_caller_floor_rejected`, `retrieval.inline_source_divergence_rejected`.
+
 ### Structural metrics — the `metrics` command
 - New report-only `reprise metrics <path>` with `--format terminal|json`, `--top N`,
   `--at <git-ref>`, `--history <N>`, and `--layers`. Exits 0 or 2, never 1: a coupling
