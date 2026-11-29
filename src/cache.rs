@@ -28,12 +28,16 @@ pub const EXTRACTION_HASH: &str = env!("REPRISE_EXTRACTION_HASH");
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
+    key_with(&VersionLegs::current(), rel_path, content, cfg)
+}
+
+fn key_with(legs: &VersionLegs, rel_path: &str, content: &str, cfg: &Config) -> u128 {
     let mut buf = Vec::with_capacity(content.len() + 256);
     buf.extend_from_slice(rel_path.as_bytes());
     buf.push(0);
     buf.extend_from_slice(content.as_bytes());
     buf.push(0);
-    VersionLegs::current().write(&mut buf);
+    legs.write(&mut buf);
     // Extraction-relevant config: anything that changes FileUnits content.
     for lit in &cfg.normalize.literal_keep {
         buf.extend_from_slice(lit.as_bytes());
@@ -272,6 +276,12 @@ mod tests {
         other.extraction = "00000000000000000000000000000000";
         assert_ne!(other.generation(), base.generation());
         assert_eq!(VersionLegs::current().generation(), base.generation());
+        // The per-file key folds the same leg: an entry written by a build from other
+        // sources is never read.
+        let cfg = Config::default();
+        let k = |l: &VersionLegs| super::key_with(l, "src/a.rs", "fn a() {}", &cfg);
+        assert_ne!(k(&other), k(&base));
+        assert_eq!(k(&base), key("src/a.rs", "fn a() {}", &cfg));
         // Config is not a leg (generation_dir takes none): scans under different
         // normalizers share one generation and never evict each other.
         let root = std::path::Path::new("/r");

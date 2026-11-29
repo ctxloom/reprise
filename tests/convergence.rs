@@ -546,7 +546,7 @@ fn rust_tail_expression_stays_distinct_from_statement_ir() {
     );
 }
 
-// ---------- Canonical-IR pass correctness batch (SCHEME_VERSION 4) ----------
+// ---------- Canonical-IR pass correctness batch ----------
 
 #[test]
 fn nested_index_loop_does_not_retarget_inner_loop_ir() {
