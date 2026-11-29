@@ -10,11 +10,12 @@
 //! [`Frontend::expand_stmt`]); assignments wrap both sides in `expression_list`, and
 //! `:=`/`var`/`const` *declare* (binding `@target`) where `=` *mutates* (`@place`).
 
+use super::ElseShape;
 use super::Lowering as L;
 use super::{
     Frontend, block, break_guard, call_ext, eq_guard, is_true_literal, lower_aug_assign,
     lower_body, lower_source, lower_unit, make_arm, make_branch, matches_guard, native, or_chain,
-    push_else_arm, span_of, text,
+    span_of, text,
 };
 use crate::ir::kind;
 use crate::ir::transform::{TransformKind, TransformLog, Witness};
@@ -43,7 +44,7 @@ pub(crate) struct Go;
 /// The data-driven Go dispatch table (D-SP4-2; `docs/sp4-grammar-lift-plan.md` §4), following the
 /// Python increment-2 pattern (uniform arms as data; language-local lowerings as [`super::Lowering::Std`]
 /// fn-pointers). Every **uniform** arm — a CST kind handled by a *shared* [`super`] helper — is data;
-/// Go's **language-local** lowerings (`lower_for_stmt`, `lower_if_go`, `lower_switch`, `lower_return_go`,
+/// Go's **language-local** lowerings (`lower_for_stmt`, `lower_switch`, `lower_return_go`,
 /// `lower_inc_dec`, `lower_assignment_stmt`, and the `:=` adapter [`lower_short_var_decl`]) ride in the
 /// table as `Std` fn-pointers rather than a hand-written residue list. The runtime dispatch reads this
 /// exact table via [`super::lookup`] + [`super::dispatch`]; only the genuinely irreducible quirk the
@@ -55,7 +56,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("block", L::Block),
     // Language-local lowerings — a shared node-set, a per-language shape — ride in the table as `Std`.
     ("for_statement", L::Std(lower_for_stmt)),
-    ("if_statement", L::Std(lower_if_go)),
+    ("if_statement", L::If(ElseShape::Direct)),
     ("expression_switch_statement", L::Std(lower_switch)),
     ("type_switch_statement", L::Std(lower_switch)),
     ("return_statement", L::Std(lower_return_go)),
@@ -448,33 +449,6 @@ fn case_body(
         .named_children(&mut c)
         .find(|n| n.kind() == "statement_list")?;
     Some(block(fe, sl, Some("body"), span_of(sl), src, log))
-}
-
-/// Go `if`/`else if`/`else` → the unified `Branch` (§14). Go's `alternative` field is
-/// the payload *directly* (`if_statement` for else-if, `block` for else) — no
-/// `else_clause` wrapper — so lowering it recursively nests an else-if as the else arm's
-/// body, matching the shared `lower_if`'s shape for Rust/Python.
-fn lower_if_go(
-    fe: &dyn Frontend,
-    node: Node,
-    field: Option<&str>,
-    span: (u32, u32),
-    src: &str,
-    log: &mut TransformLog,
-) -> NormNode {
-    let guard = node
-        .child_by_field_name("condition")
-        .and_then(|c| fe.lower_node(c, Some("guard"), src, log));
-    let body = node
-        .child_by_field_name("consequence")
-        .and_then(|c| fe.lower_node(c, Some("body"), src, log));
-    let mut arms = vec![make_arm(guard, body, span)];
-    if let Some(alt) = node.child_by_field_name("alternative") {
-        // `else if` (an `if_statement`) lowers to a nested `Branch`, spliced flat.
-        let else_body = fe.lower_node(alt, Some("body"), src, log);
-        push_else_arm(&mut arms, else_body);
-    }
-    NormNode::new(kind::BRANCH, field, span, arms)
 }
 
 /// `return e1, e2` → `Return{ e1@value, e2@value }`; a bare `return` → `Return{}`. The

@@ -174,8 +174,8 @@ pub(crate) enum Lowering {
     Loop,
     /// [`lower_while`] — a `while` (break-guard synthesis).
     While,
-    /// [`lower_if`] — an `if`/`else` conditional.
-    If,
+    /// [`lower_if`] — an `if`/`else` conditional, with where its grammar puts the else payload.
+    If(ElseShape),
     /// [`lower_for`] with the `(pattern, iterable)` CST field names.
     For(&'static str, &'static str),
     /// [`lower_unary_positional`] — `<op> operand` with a positional operator token.
@@ -247,7 +247,7 @@ pub(crate) fn dispatch(
         Lowering::Block => Some(block(fe, node, field, span, src, log)),
         Lowering::Loop => Some(lower_loop(fe, node, field, span, src, log)),
         Lowering::While => Some(lower_while(fe, node, field, span, src, log)),
-        Lowering::If => Some(lower_if(fe, node, field, span, src, log)),
+        Lowering::If(else_shape) => Some(lower_if(fe, node, field, span, else_shape, src, log)),
         Lowering::For(pat, iter) => Some(lower_for(fe, node, field, span, (pat, iter), src, log)),
         Lowering::UnaryPositional => Some(lower_unary_positional(fe, node, field, span, src, log)),
         Lowering::Return => Some(lower_return(fe, node, field, span, src, log)),
@@ -1421,11 +1421,15 @@ pub(crate) fn make_index(
     )
 }
 
+/// `if`/`else if`/`else` → the unified `Branch` (§14): a guarded arm for `condition` →
+/// `consequence`, then the `alternative` payload, found per the grammar's [`ElseShape`]. An
+/// `else if` lowers to a nested `Branch` that `push_else_arm` splices flat (Rust, Go).
 pub(crate) fn lower_if(
     fe: &dyn Frontend,
     node: Node,
     field: Option<&str>,
     span: (u32, u32),
+    else_shape: ElseShape,
     src: &str,
     log: &mut TransformLog,
 ) -> NormNode {
@@ -1437,14 +1441,27 @@ pub(crate) fn lower_if(
         .and_then(|c| fe.lower_node(c, Some("body"), src, log));
     let mut arms = vec![make_arm(guard, body, span)];
     if let Some(alt) = node.child_by_field_name("alternative") {
-        // The `else`/`else if` payload (Rust wraps it in an `else_clause`).
-        let mut cursor = alt.walk();
-        let else_body = alt
-            .named_children(&mut cursor)
-            .find_map(|c| fe.lower_node(c, Some("body"), src, log));
+        // The `else`/`else if` payload. An `else if` lowers to a nested `Branch`, spliced flat.
+        let else_body = match else_shape {
+            ElseShape::Clause => {
+                let mut cursor = alt.walk();
+                alt.named_children(&mut cursor)
+                    .find_map(|c| fe.lower_node(c, Some("body"), src, log))
+            }
+            ElseShape::Direct => fe.lower_node(alt, Some("body"), src, log),
+        };
         push_else_arm(&mut arms, else_body);
     }
     NormNode::new(kind::BRANCH, field, span, arms)
+}
+
+/// Where an `if` node's `alternative` field puts the `else`/`else if` payload ([`lower_if`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ElseShape {
+    /// Wrapped in an `else_clause`; the payload is its first lowerable named child (Rust).
+    Clause,
+    /// The field IS the payload: an `if` node for `else if`, a block for `else` (Go).
+    Direct,
 }
 
 /// Wrap a bare arm body in a `Block` so a `match`/`case` arm whose body is a single

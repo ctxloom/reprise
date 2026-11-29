@@ -335,7 +335,7 @@ fn rhs_mentions_name(node: Node, name: &str, src: &str) -> bool {
 
 /// Python `if / elif / else` → the unified `Branch` (§14). Python attaches `elif` as an
 /// `elif_clause` and `else` as an `else_clause`, both under repeated `alternative` fields
-/// (not the single `else_clause`-wrapper the shared `lower_if` assumes). Each `elif`'s
+/// (not the single `alternative` the shared `lower_if` reads). Each `elif`'s
 /// arms are spliced flat by `push_else_arm`, so the whole chain is one ordered `Branch`
 /// that converges with the equivalent `match`.
 fn lower_if_py(

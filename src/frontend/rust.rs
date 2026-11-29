@@ -2,6 +2,7 @@
 //! every synthesis and recursion helper is shared in [`super`]. Contrast the historical
 //! `src/lang/rust.rs` (the full per-grammar normalizer): this is a small fraction of it.
 
+use super::ElseShape;
 use super::Lowering as L;
 use super::{
     Frontend, bind_pattern_idents, block_wrap, case_guard, lower_assign, lower_simple_lambda,
@@ -44,7 +45,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("loop_expression", L::Loop),
     ("while_expression", L::While),
     ("for_expression", L::For("pattern", "value")),
-    ("if_expression", L::If),
+    ("if_expression", L::If(ElseShape::Clause)),
     ("unary_expression", L::UnaryPositional),
     ("return_expression", L::Return),
     ("call_expression", L::Call("function", "arguments")),
