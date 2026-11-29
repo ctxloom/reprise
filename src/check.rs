@@ -319,14 +319,14 @@ fn unit_for_member<'a>(us: &[&'a UnitSummary], m: &Member) -> Option<&'a UnitSum
 // Version legs that MUST bust the base-state snapshot when they move — the
 // exact set the per-file cache folds in ([`crate::cache::VersionLegs`]). The
 // base-state snapshot is loaded via `Baseline::load`, which validates ONLY
-// `fingerprint_scheme`. So without these legs a bump serves a STALE snapshot
+// `fingerprint_scheme`. So without these legs a rebuild serves a STALE snapshot
 // whose fingerprints mismatch every current group → `baseline_matched` drops to
 // 0 → every touched duplicate falsely reports `new` and CI fails (bold-yelp;
 // spec §12: stale fingerprints must never feed baseline/drift comparisons).
 use crate::cache::VersionLegs;
 
 /// Base-state snapshot cache signature: the config Debug plus every version leg
-/// the per-file cache folds in (bold-yelp). A bump to any leg changes the key,
+/// the per-file cache folds in (bold-yelp). A change to any leg changes the key,
 /// so `check` rescans the base ref instead of serving a stale snapshot.
 fn base_state_cfg_sig(cfg: &Config, legs: &VersionLegs) -> u64 {
     let mut buf = Vec::new();
@@ -901,33 +901,16 @@ deleted file mode 100644
         let base = VersionLegs::current();
         let sig = base_state_cfg_sig(&cfg, &base);
 
-        const OTHER_GRAMMARS: &[&str] = &["tree-sitter/9.9.9-test"];
         let mut ext = base.clone();
-        ext.extraction = base.extraction.wrapping_add(1);
-        let mut fp = base.clone();
-        fp.fingerprint_scheme = base.fingerprint_scheme.wrapping_add(1);
-        let mut pkg = base.clone();
-        pkg.pkg_version = "0.0.0-test";
-        let mut gram = base.clone();
-        gram.grammars = OTHER_GRAMMARS;
-        let mut ir = base.clone();
-        ir.ir_scheme = base.ir_scheme.wrapping_add(1);
+        ext.extraction = "00000000000000000000000000000000";
 
-        // Every leg the per-file cache keys on must also move the base-state key,
-        // or a grammar/extraction/scheme/tool bump serves a stale snapshot.
-        for (leg, v) in [
-            ("extraction", &ext),
-            ("fingerprint_scheme", &fp),
-            ("pkg_version", &pkg),
-            ("grammars", &gram),
-            ("ir_scheme", &ir),
-        ] {
-            assert_ne!(
-                sig,
-                base_state_cfg_sig(&cfg, v),
-                "version leg `{leg}` is not folded into the base-state cache key"
-            );
-        }
+        // The leg the per-file cache keys on must also move the base-state key, or a
+        // rebuild from other sources serves a stale snapshot.
+        assert_ne!(
+            sig,
+            base_state_cfg_sig(&cfg, &ext),
+            "the extraction source hash is not folded into the base-state cache key"
+        );
         // Same legs ⇒ same key: a genuinely-warm snapshot still hits.
         assert_eq!(sig, base_state_cfg_sig(&cfg, &VersionLegs::current()));
     }

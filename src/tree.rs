@@ -15,8 +15,7 @@
 //! therefore an EXPLICIT, interner-aware conversion — [`NormNode::to_wire`] — that
 //! mirrors the read side's existing [`NormNodeWire::into_real`]; both directions
 //! produce/consume the SAME wire shape as pre-interning (a resolved-string
-//! `NormNodeWire`), so on-disk bytes are unchanged (D19 unaffected, no
-//! `EXTRACTION_VERSION` bump).
+//! `NormNodeWire`), so on-disk bytes are unchanged (D19 unaffected).
 
 use crate::intern::{Field, Kind, LSym, LabelInterner};
 

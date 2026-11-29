@@ -236,9 +236,8 @@ profiles) and an interface seam (a frontend contract replacing the
   ⚠ decisions get *answered by measurement* here.
 - **P2 — Remaining frontends** (TS, Go, Kotlin), each gated.
 - **P3 — Retire** the `LanguageProfile` normalization hooks once all languages hit
-  parity. Bump `cache::FINGERPRINT_SCHEME`/`EXTRACTION_VERSION` (D19/D30) — the IR
-  changes the canonical form, so every cache key must move. **Landed for Rust, Python and
-  Go (D84, `EXTRACTION_VERSION` 12):** their `src/lang` profiles and the `[normalize]
+  parity. The IR changes the canonical form, so every cache key must move; the extraction
+  source hash (D91) moves it with no manual step. **Landed for Rust, Python and Go (D84):** their `src/lang` profiles and the `[normalize]
   normalizer` setting are deleted. TypeScript and Kotlin keep their profiles until they
   have IR frontends.
 
@@ -348,8 +347,8 @@ Full per-system synthesis is in the session transcript; the design-changing dist
   `every_referenced_construct_exists_in_the_linked_grammar`) to assert every referenced (kind,
   field) still exists in the linked grammar. A grammar bump now either stays green or **fails
   loudly, naming the dead construct** — it can no longer route a renamed kind to `native()` and
-  silently move a `u128`. The `grammar-*.snap` / `unmapped-*.snap` snapshots + the patch-pinned
-  cache key (`cache::GRAMMAR_VERSIONS`) make any bump a reviewable diff. So the imperative is met by
+  silently move a `u128`. The `grammar-*.snap` / `unmapped-*.snap` snapshots make any bump a reviewable
+  diff, and the cache key folds the grammar versions from `Cargo.lock` (D91). So the imperative is met by
   *gating* the hand-written lift, not by generating it — the honest, bounded closure.
 - **Spans are a decoupled side-channel, excluded from the identity hash; keep two
   views.** srcML wraps (not replaces) source for byte-exact provenance; M3 decouples

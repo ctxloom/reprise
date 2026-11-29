@@ -2888,6 +2888,58 @@ around the now-present initializer statements. cobra was not measured, because i
 on disk. `just bench-mutations` keeps every recall; one internal-repeat report (go
 `unrolled_table.go`) grows from 21 to 30 tokens/rep (`bench-ii.txt` vs `bench-base.txt`).
 
+## D91 — The extraction cache is keyed on a hash of the sources, not a version number (2026-11-29)
+
+**Decision.** `build.rs` hashes the inputs that decide extraction output and bakes the digest
+into the binary as `REPRISE_EXTRACTION_HASH` (`cache::EXTRACTION_HASH`, 32 hex digits). The
+inputs (`build/source_hash.rs`): every file under `src/`, by `/`-separated relative path and
+bytes, in sorted order; and the `name/version` of every `tree-sitter` and `tree-sitter-*` package
+in `Cargo.lock`. Every field is length-prefixed; no absolute path, timestamp or environment
+enters it. The hasher is xxh3-128 (`xxhash-rust`, already a dependency, now also a
+build-dependency). `build.rs` emits `rerun-if-changed` for `src/` (watched recursively, so added
+and deleted files count), `Cargo.lock` and `build/source_hash.rs`, so an unchanged tree rebuilds
+in 0.05 s. `cache::VersionLegs` is that one leg. It keys the per-file entry (`cache::key`, which
+now folds `VersionLegs::write` instead of repeating the legs inline), names the generation
+directory (D77), and keys `check`'s base-state snapshot.
+
+**Deleted.** `cache::EXTRACTION_VERSION` and its bump ritual. `cache::GRAMMAR_VERSIONS`, the
+hand-kept copy of the grammar pins: the lockfile is now read directly. `ir::kind::SCHEME_VERSION`,
+whose only use was the cache key; `src/ir/kind.rs` is under `src/`, so the hash moves with the
+vocabulary. `FINGERPRINT_SCHEME` and the crate version left the key: the first is defined under
+`src/`, and the second does not decide extraction. `FINGERPRINT_SCHEME` stays, for the baseline
+file's compatibility check, which is its other use.
+
+**Why.** The key depended on file content, config and a manually bumped number, not on the code
+that built the entry. Any two builds sharing a number served each other's extraction, so a scan
+could report results computed by different code. It happened three times in two days: a
+prototype at 7–9, two branches both at 13, and a reverted branch and a landed one both at 14. A
+release that forgot the bump would have served stale results to every user, and no test could
+catch a missed bump.
+
+**Tests.** `tests/source_hash.rs` compiles `build/source_hash.rs` and checks that equal trees at
+different absolute paths hash equal; an edit, an added non-`.rs` file and a rename each change
+the hash; a tree-sitter runtime or grammar bump in `Cargo.lock` changes it and a `serde` bump does
+not; the real lockfile yields every tree-sitter crate `Cargo.toml` names; and the baked constant
+equals a recomputation over the checkout, which fails if `rerun-if-changed` misses an input.
+`cache_compat` keeps its captured blob (renamed `fileunits_wire.bin`), because the key does not
+cover `bincode`/`serde`: loading and re-serializing it must reproduce its bytes. Its second test is
+now the hit-≡-cold contract through `cache::store`/`cache::load`, not a comparison of an old blob
+with today's extraction: no binary built from other sources can read that blob now.
+
+**Measured** (`out-cache-source-hash/measure.txt`, a copy of this branch's `src/`, 103 entries):
+cold scan, 103 misses, generation `gfca9b4a5c02e94f3`; warm rescan, 103 of 103 hits, nothing
+evicted. After one comment is appended to `src/lib.rs` and the binary rebuilt: 0 hits, 103
+misses, 103 entries (14,600,873 bytes) evicted, generation `g6823f7b36eb7ac55`; warm again, 103
+hits. After the edit is reverted and the binary rebuilt, the generation is `gfca9b4a5c02e94f3`
+again: equal sources give an equal key.
+
+**Limits.** Every rebuild from different sources now starts cold, including changes that cannot
+affect extraction (a test file under `src/`, a doc comment). That is the price of never serving
+another build's results. Two builds scanning one corpus alternately evict each other (D77), so
+comparing branches on a shared corpus costs a cold scan per switch. Not hashed: dependencies
+other than tree-sitter, the Rust toolchain, and `Cargo.toml` features (`hash-counter` only adds a
+counter).
+
 ## D92 — The memory gate reads again after inline and before the join, and a spill returns its pages (2026-11-29)
 
 **Problem.** The gate read RSS at one boundary, extraction, and the extraction boundary sees well

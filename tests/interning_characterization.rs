@@ -3,13 +3,14 @@
 //! through every wave of the refactor:
 //!
 //! - `fingerprint_snapshot_is_stable`: every unit's fingerprint across the wild
-//!   fixtures, under both normalizers, hashed into one literal. A change here means a
-//!   fingerprint moved. Re-pin only for a deliberate extraction change that bumps
-//!   `EXTRACTION_VERSION` (last: v11, macro token-tree operators, D80).
-//! - `d19_blob_bytes_are_stable`: the D19 on-disk cache format (what `cache::store`
-//!   would write) for one fixed fixture file, hashed into a literal. Whether this stays
-//!   green AFTER the refactor is the FACTUAL test that decides the `EXTRACTION_VERSION`
-//!   bump question (P4, one-bump-campaign-wide) — not eyeballing/opinion.
+//!   fixtures, hashed into one literal. A change here means a fingerprint moved.
+//!   Re-pin only for a deliberate extraction change, naming it (last: D90, Go
+//!   `if`/`switch` initializers).
+//! - `d19_blob_bytes_are_stable`: the D19 on-disk cache bytes (what `cache::store`
+//!   would write) for one fixed fixture file, hashed into a literal. It pins extraction
+//!   output and wire encoding together; a drift is either a deliberate change (re-pin,
+//!   naming it) or a refactor that moved output it promised not to. The cache itself
+//!   needs no action either way: the extraction source hash (D91) moves with the code.
 
 use reprise::config::Config;
 use std::path::PathBuf;
@@ -83,9 +84,8 @@ fn fingerprint_snapshot_is_stable_ir() {
 /// The D19 on-disk cache format for one fixed fixture file (`w1_gin_marshalxml/a.go`,
 /// IR normalizer, default config) — exactly the bytes `cache::store` would write
 /// (`bincode::serialize(&FileUnits)`). Hashed rather than stored verbatim (the blob is
-/// several KB). This test's continued greenness AFTER the interning refactor is the
-/// factual evidence for the `EXTRACTION_VERSION` bump decision (P4): stays green ⇒
-/// wire format is byte-identical ⇒ no bump; goes red ⇒ format changed ⇒ bump to 7.
+/// several KB). A refactor that promises byte-identical output keeps this green; a
+/// deliberate extraction or wire change re-pins it.
 #[test]
 fn d19_blob_bytes_are_stable() {
     let src = std::fs::read_to_string(wild_root().join("w1_gin_marshalxml").join("a.go"))
@@ -111,7 +111,7 @@ fn d19_blob_bytes_are_stable() {
         (bytes.len(), format!("{digest:032x}")),
         (13047usize, "80a5d96d74dc48baa044ecbfc67a3ee1".to_string()),
         "D19 FileUnits serialization for w1_gin_marshalxml/a.go drifted; see this test's \
-         doc comment for what that means for EXTRACTION_VERSION"
+         doc comment for when a re-pin is legitimate"
     );
 }
 

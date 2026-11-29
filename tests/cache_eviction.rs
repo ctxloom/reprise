@@ -1,7 +1,6 @@
 //! Cache eviction (D77). `.reprise/cache/` holds one generation directory per set of
-//! version legs (`EXTRACTION_VERSION`, fingerprint scheme, tool version, grammar versions,
-//! IR scheme); a scan deletes every other generation and the pre-generation flat layout,
-//! so a version bump never strands the old cache. `.reprise/base-state/` keeps at most
+//! version legs (the extraction source hash, D91); a scan deletes every other generation
+//! and the pre-generation flat layout, so a rebuild never strands the old cache. `.reprise/base-state/` keeps at most
 //! `[cache] base_state_entries` snapshots, least-recently-used evicted.
 
 use reprise::config::Config;
