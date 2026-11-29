@@ -83,7 +83,9 @@ pub const GRAMMAR_VERSIONS: &[&str] = &[
 /// v10: the cached `InternalRepeat` carries the run's `period` and literal dominance (D73).
 /// Versions 7–9 are skipped: the measurement prototype of that change used them, so caches
 /// written at those versions with other `InternalRepeat` layouts exist in measured corpora.
-pub const EXTRACTION_VERSION: u32 = 10;
+/// v11: units carry a `UnitRole` (production / test body / test support) in place of a test
+/// flag, and Rust classifies by harness attribute, `cfg(test)` scope and `.test.rs` file name.
+pub const EXTRACTION_VERSION: u32 = 11;
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {

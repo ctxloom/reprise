@@ -201,25 +201,26 @@ impl Frontend for Rust {
         }
     }
 
-    /// Mirrors the historical `LanguageProfile::unit_is_test` for Rust exactly: a `test_`-prefixed
-    /// name or testy path, or a preceding `#[test]`/`#[bench]`-style attribute sibling.
-    fn unit_is_test(&self, node: Node, src: &str, name: &str, path: &std::path::Path) -> bool {
-        if name.starts_with("test_") || crate::lang::path_is_testy(path) {
-            return true;
-        }
-        // #[test]-style attributes are preceding siblings of the fn item.
-        let mut prev = node.prev_named_sibling();
-        while let Some(sib) = prev {
-            if sib.kind() != "attribute_item" {
-                break;
-            }
-            let text = sib.utf8_text(src.as_bytes()).unwrap_or_default();
-            if text.contains("test") || text.contains("bench") {
-                return true;
-            }
-            prev = sib.prev_named_sibling();
-        }
-        false
+    /// A Rust test body is a fn carrying a test-harness attribute (`#[test]`, `#[tokio::test]`,
+    /// `#[bench]`, `#[rstest]`, `#[test_case]` — [`crate::testrole::rust_attr_is_test_marker`]).
+    /// Any other fn in a test context is test support: a testy path component, a `foo.test.rs` /
+    /// `tests.rs` file, or an enclosing item (the fn included) under a `cfg(test)`-style
+    /// attribute. The fn's name plays no part: the Rust harness runs attributes, not names.
+    fn unit_role(
+        &self,
+        node: Node,
+        src: &str,
+        _name: &str,
+        path: &std::path::Path,
+    ) -> crate::testrole::UnitRole {
+        use crate::testrole as tr;
+        let body = tr::rust_outer_attrs(node, src)
+            .iter()
+            .any(|a| tr::rust_attr_is_test_marker(a));
+        let context = crate::lang::path_is_testy(path)
+            || tr::rust_path_is_test_file(path)
+            || tr::rust_in_cfg_test(node, src);
+        tr::UnitRole::from_evidence(body, context)
     }
 }
 

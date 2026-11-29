@@ -108,6 +108,8 @@ pub struct Member {
     pub name: String,
     pub line_span: (u32, u32),
     pub parse_degraded: bool,
+    /// The member unit's role (`production`, `test-support`, `test-body`); routing reads it.
+    pub role: crate::testrole::UnitRole,
 }
 
 /// How much weight a finding carries in the report (D75) — one classification, consumed
@@ -171,7 +173,8 @@ pub struct Stats {
     pub units_indexed: usize,
     pub units_below_floor: u32,
     pub parse_degraded_units: usize,
-    pub test_units: usize,
+    /// Indexed units by role (spec §5.1).
+    pub unit_roles: crate::testrole::RoleCounts,
     pub findings_by_tier: BTreeMap<String, usize>,
     pub sequence_regions_found: usize,
     /// `internal-repeat` findings dropped by `thresholds.repeat_min_template_tokens`.

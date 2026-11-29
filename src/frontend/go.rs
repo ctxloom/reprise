@@ -226,16 +226,33 @@ impl Frontend for Go {
         }
     }
 
-    /// Mirrors the historical `LanguageProfile::unit_is_test` for Go exactly: Go tests are the
+    /// Test code is the
     /// funcs in `_test.go` files (the `TestXxx` convention is only meaningful there), plus any
     /// testy path.
-    fn unit_is_test(&self, _node: Node, _src: &str, _name: &str, path: &std::path::Path) -> bool {
+    fn unit_role(
+        &self,
+        node: Node,
+        src: &str,
+        name: &str,
+        path: &std::path::Path,
+    ) -> crate::testrole::UnitRole {
+        // The body/support split is built for Rust only; this language's test code all
+        // classifies as `TestBody`, which routes exactly as before the split.
+        if is_test_unit(node, src, name, path) {
+            crate::testrole::UnitRole::TestBody
+        } else {
+            crate::testrole::UnitRole::Production
+        }
+    }
+}
+
+/// This language's test-code predicate (any test code, body or support).
+fn is_test_unit(_node: Node, _src: &str, _name: &str, path: &std::path::Path) -> bool {
         let fname = path
             .file_name()
             .and_then(|f| f.to_str())
             .unwrap_or_default();
         fname.ends_with("_test.go") || crate::lang::path_is_testy(path)
-    }
 }
 
 /// The named child of a `for_statement` that is the loop *clause* (`for_clause` /

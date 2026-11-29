@@ -50,7 +50,7 @@ pub struct RawUnit {
     pub byte_span: (u32, u32),
     pub line_span: (u32, u32),
     pub parse_degraded: bool,
-    pub is_test: bool,
+    pub role: crate::testrole::UnitRole,
     pub tree: NormNode,
 }
 
@@ -127,7 +127,7 @@ fn push_unit(
     let mut truncated = false;
     if let Some(tree) = convert(node, None, "", src, profile, 0, &mut truncated) {
         out.push(RawUnit {
-            is_test: profile.unit_is_test(node, src, &name, path),
+            role: profile.unit_role(node, src, &name, path),
             name,
             byte_span: (node.start_byte() as u32, node.end_byte() as u32),
             line_span: (

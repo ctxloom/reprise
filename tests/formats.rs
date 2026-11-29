@@ -199,6 +199,7 @@ fn api_report() -> reprise::ScanReport {
         name: name.into(),
         line_span: (1, 20),
         parse_degraded: false,
+        role: reprise::testrole::UnitRole::Production,
     };
     ScanReport {
         groups: Vec::new(),
@@ -273,6 +274,7 @@ fn sarif_micro_group_is_a_note() {
                 name: (*n).into(),
                 line_span: (1, 9),
                 parse_degraded: false,
+                role: reprise::testrole::UnitRole::Production,
             })
             .collect(),
     };

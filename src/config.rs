@@ -237,12 +237,16 @@ impl Default for ApiProfileCfg {
 pub struct TestsCfg {
     /// Test-code policy (spec §5.1): separate | exclude | normal.
     pub mode: String,
+    /// Which test code a test-only finding is made of: `body` (test bodies only; helpers and
+    /// fixtures stay in the main report) or `context` (any test code).
+    pub route: crate::testrole::TestRoute,
 }
 
 impl Default for TestsCfg {
     fn default() -> Self {
         TestsCfg {
             mode: "separate".into(),
+            route: crate::testrole::TestRoute::default(),
         }
     }
 }

@@ -199,7 +199,7 @@ fn api_groups_for_lang(
             continue; // already co-grouped by a stronger tier (spec §5.7)
         }
         let (ua, ub) = (&units[a.unit_idx], &units[b.unit_idx]);
-        if ua.is_test && ub.is_test {
+        if cfg.tests.route.is_test_finding([ua.role, ub.role]) {
             continue; // arrange-act-assert noise; api section stays production
         }
         // Nested units (an inner fn and its parent) share callees by

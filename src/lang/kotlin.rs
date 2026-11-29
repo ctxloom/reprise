@@ -61,6 +61,27 @@ static ANONYMOUS_FUNCTION: LazyLock<Kind> = LazyLock::new(|| Kind::intern("anony
 static CONDITION: LazyLock<Field> = LazyLock::new(|| Field::intern("condition"));
 static OPERATOR: LazyLock<Field> = LazyLock::new(|| Field::intern("operator"));
 
+impl KotlinProfile {
+    /// This language's test-code predicate (any test code, body or support).
+    fn is_test_unit(&self, node: tree_sitter::Node, src: &str, name: &str, path: &Path) -> bool {
+        if name.starts_with("test") || path_is_testy(path) {
+            return true;
+        }
+        // @Test / @ParameterizedTest live in the leading `modifiers` child.
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() == "modifiers" {
+                let text = child.utf8_text(src.as_bytes()).unwrap_or_default();
+                if text.contains("Test") {
+                    return true;
+                }
+                break;
+            }
+        }
+        false
+    }
+}
+
 impl LanguageProfile for KotlinProfile {
     fn is_function_like(&self, kind: &str) -> bool {
         kind == "function_declaration"
@@ -72,7 +93,7 @@ impl LanguageProfile for KotlinProfile {
 
     fn strip_kind(&self, kind: &str) -> bool {
         // Annotations + visibility/other modifiers: noise for structural
-        // matching (@Test is still read from the raw CST by unit_is_test).
+        // matching (@Test is still read from the raw CST by is_test_unit).
         kind == "modifiers"
     }
 
@@ -223,22 +244,20 @@ impl LanguageProfile for KotlinProfile {
         node.kind == *IDENT && ident_text_is(node, "continue")
     }
 
-    fn unit_is_test(&self, node: tree_sitter::Node, src: &str, name: &str, path: &Path) -> bool {
-        if name.starts_with("test") || path_is_testy(path) {
-            return true;
+    fn unit_role(
+        &self,
+        node: tree_sitter::Node,
+        src: &str,
+        name: &str,
+        path: &Path,
+    ) -> crate::testrole::UnitRole {
+        // The body/support split is built for Rust only; this language's test code all
+        // classifies as `TestBody`, which routes exactly as before the split.
+        if self.is_test_unit(node, src, name, path) {
+            crate::testrole::UnitRole::TestBody
+        } else {
+            crate::testrole::UnitRole::Production
         }
-        // @Test / @ParameterizedTest live in the leading `modifiers` child.
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.kind() == "modifiers" {
-                let text = child.utf8_text(src.as_bytes()).unwrap_or_default();
-                if text.contains("Test") {
-                    return true;
-                }
-                break;
-            }
-        }
-        false
     }
 
     // ---- Phase 3: inliner hooks (spec §5.4) ----

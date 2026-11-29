@@ -97,7 +97,12 @@ fn canonical(report: &ScanReport, root: &Path) -> String {
     writeln!(out, "units_indexed={}", s.units_indexed).unwrap();
     writeln!(out, "units_below_floor={}", s.units_below_floor).unwrap();
     writeln!(out, "parse_degraded_units={}", s.parse_degraded_units).unwrap();
-    writeln!(out, "test_units={}", s.test_units).unwrap();
+    writeln!(
+        out,
+        "test_units={}",
+        s.unit_roles.test_body + s.unit_roles.test_support
+    )
+    .unwrap();
     writeln!(out, "findings_by_tier={:?}", s.findings_by_tier).unwrap();
     writeln!(out, "sequence_regions_found={}", s.sequence_regions_found).unwrap();
     writeln!(

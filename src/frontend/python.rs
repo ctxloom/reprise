@@ -178,10 +178,28 @@ impl Frontend for Python {
         }
     }
 
-    /// Mirrors the historical `LanguageProfile::unit_is_test` for Python exactly: a `test_`-prefixed
+    /// Test code is a `test_`-prefixed
     /// / `_test`-suffixed name or testy path, or a `pytest`/`fixture`/`test` decorator on the
     /// wrapping `decorated_definition`.
-    fn unit_is_test(&self, node: Node, src: &str, name: &str, path: &std::path::Path) -> bool {
+    fn unit_role(
+        &self,
+        node: Node,
+        src: &str,
+        name: &str,
+        path: &std::path::Path,
+    ) -> crate::testrole::UnitRole {
+        // The body/support split is built for Rust only; this language's test code all
+        // classifies as `TestBody`, which routes exactly as before the split.
+        if is_test_unit(node, src, name, path) {
+            crate::testrole::UnitRole::TestBody
+        } else {
+            crate::testrole::UnitRole::Production
+        }
+    }
+}
+
+/// This language's test-code predicate (any test code, body or support).
+fn is_test_unit(node: Node, src: &str, name: &str, path: &std::path::Path) -> bool {
         if name.starts_with("test_") || name.ends_with("_test") || crate::lang::path_is_testy(path)
         {
             return true;
@@ -201,7 +219,6 @@ impl Frontend for Python {
             }
         }
         false
-    }
 }
 
 /// Lower a Python `assignment`. A **parallel** multi-target assignment (`a, b = X, Y`) becomes a

@@ -37,6 +37,7 @@ fn member(file: &str, lang: &str) -> Member {
         name: "f".to_string(),
         line_span: (1, 2),
         parse_degraded: false,
+        role: crate::testrole::UnitRole::Production,
     }
 }
 

@@ -4,7 +4,7 @@
 //! directly, matching the Rust/Python shape the passes assume.
 
 use super::{
-    LanguageProfile, child_field, count_self_calls, is_raw_ident, path_is_testy, raw_name,
+    LanguageProfile, child_field, count_self_calls, is_raw_ident, raw_name,
     synth_call, synth_ident,
 };
 use crate::intern::{Field, Kind};
@@ -258,15 +258,14 @@ impl LanguageProfile for GoProfile {
         node.kind == *CONTINUE_STATEMENT
     }
 
-    fn unit_is_test(&self, _node: tree_sitter::Node, _src: &str, _name: &str, path: &Path) -> bool {
-        // Go tests are exactly the funcs in `_test.go` files (the `TestXxx`
-        // convention is only meaningful there); a `TestXxx` in a normal file is
-        // an ordinary function.
-        let fname = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or_default();
-        fname.ends_with("_test.go") || path_is_testy(path)
+    fn unit_role(
+        &self,
+        node: tree_sitter::Node,
+        src: &str,
+        name: &str,
+        path: &Path,
+    ) -> crate::testrole::UnitRole {
+        crate::frontend::unit_role_for(crate::lang::Lang::Go, node, src, name, path)
     }
 
     // ---- Phase 3: inliner hooks (spec §5.4) ----

@@ -223,6 +223,7 @@ pub fn member_of(unit: &Unit) -> Member {
         name: unit.name.clone(),
         line_span: unit.line_span,
         parse_degraded: unit.parse_degraded,
+        role: unit.role,
     }
 }
 
@@ -555,6 +556,7 @@ mod tests {
                     name: (*n).to_string(),
                     line_span: (1, 10),
                     parse_degraded: false,
+                    role: crate::testrole::UnitRole::Production,
                 })
                 .collect(),
         }
@@ -608,7 +610,7 @@ mod tests {
             line_span: (0, 0),
             token_count: 10,
             parse_degraded: false,
-            is_test: false,
+            role: crate::testrole::UnitRole::Production,
             accept_drift: false,
             fingerprint: 0,
             tree: crate::unit::TreeSlot::Resident(crate::tree::NormNode::new(
@@ -810,6 +812,7 @@ mod tests {
                     name: (*name).to_string(),
                     line_span: *span,
                     parse_degraded: false,
+                    role: crate::testrole::UnitRole::Production,
                 })
                 .collect(),
         }

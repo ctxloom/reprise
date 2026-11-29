@@ -80,6 +80,37 @@ static KEY_FIELD: LazyLock<Field> = LazyLock::new(|| Field::intern("key"));
 
 pub struct TypeScriptProfile;
 
+impl TypeScriptProfile {
+    /// This language's test-code predicate (any test code, body or support).
+    fn is_test_unit(&self, node: tree_sitter::Node, src: &str, name: &str, path: &Path) -> bool {
+        let fname = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or_default();
+        if fname.contains(".test.") || fname.contains(".spec.") || path_is_testy(path) {
+            return true;
+        }
+        if name.starts_with("test") {
+            return true;
+        }
+        // Wrapped in a describe/it/test callback (spec §5.1).
+        let mut p = node.parent();
+        while let Some(n) = p {
+            if n.kind() == "call_expression"
+                && let Some(f) = n.child_by_field_name("function")
+                && matches!(
+                    f.utf8_text(src.as_bytes()).unwrap_or_default(),
+                    "describe" | "it" | "test" | "beforeEach" | "afterEach" | "suite"
+                )
+            {
+                return true;
+            }
+            p = n.parent();
+        }
+        false
+    }
+}
+
 impl LanguageProfile for TypeScriptProfile {
     fn is_function_like(&self, kind: &str) -> bool {
         matches!(kind, "function_declaration" | "method_definition")
@@ -291,32 +322,20 @@ impl LanguageProfile for TypeScriptProfile {
         node.kind == *CONTINUE_STATEMENT
     }
 
-    fn unit_is_test(&self, node: tree_sitter::Node, src: &str, name: &str, path: &Path) -> bool {
-        let fname = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or_default();
-        if fname.contains(".test.") || fname.contains(".spec.") || path_is_testy(path) {
-            return true;
+    fn unit_role(
+        &self,
+        node: tree_sitter::Node,
+        src: &str,
+        name: &str,
+        path: &Path,
+    ) -> crate::testrole::UnitRole {
+        // The body/support split is built for Rust only; this language's test code all
+        // classifies as `TestBody`, which routes exactly as before the split.
+        if self.is_test_unit(node, src, name, path) {
+            crate::testrole::UnitRole::TestBody
+        } else {
+            crate::testrole::UnitRole::Production
         }
-        if name.starts_with("test") {
-            return true;
-        }
-        // Wrapped in a describe/it/test callback (spec §5.1).
-        let mut p = node.parent();
-        while let Some(n) = p {
-            if n.kind() == "call_expression"
-                && let Some(f) = n.child_by_field_name("function")
-                && matches!(
-                    f.utf8_text(src.as_bytes()).unwrap_or_default(),
-                    "describe" | "it" | "test" | "beforeEach" | "afterEach" | "suite"
-                )
-            {
-                return true;
-            }
-            p = n.parent();
-        }
-        false
     }
 
     // ---- Phase 3: inliner hooks (spec §5.4) ----

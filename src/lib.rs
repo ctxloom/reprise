@@ -32,6 +32,7 @@ pub mod store;
 pub mod stream;
 #[cfg(test)]
 pub(crate) mod test_utils;
+pub mod testrole;
 pub mod tree;
 pub mod unit;
 pub mod vcs;
@@ -57,7 +58,7 @@ use std::time::Instant;
 /// it changed on disk in the meantime, and the subset of [`report::Stats`] this phase
 /// fills (`files_scanned`, `files_skipped_generated`, `files_unreadable`,
 /// `suppressed_units`, `cache_hits`/`cache_misses`, `units_indexed`,
-/// `parse_degraded_units`, `test_units`, `total_lines`) — every other `Stats` field is
+/// `parse_degraded_units`, `unit_roles`, `total_lines`) — every other `Stats` field is
 /// left at its `Default` for the caller to fill in as it goes.
 ///
 /// Full source text is intentionally NOT retained here (it used to be, keyed the same
@@ -369,7 +370,7 @@ fn extract_corpus(
     }
     stats.units_indexed = units.len();
     stats.parse_degraded_units = units.iter().filter(|u| u.parse_degraded).count();
-    stats.test_units = units.iter().filter(|u| u.is_test).count();
+    stats.unit_roles = testrole::RoleCounts::of(units.iter().map(|u| u.role));
     // Lever 4: reclaim the ~1.25-1.5x average doubling-growth slack these three
     // corpus-wide Vecs accumulated via repeated `.append()` above — a fixed-size,
     // zero-risk win independent of the digest/re-read redesign above.
@@ -1150,6 +1151,7 @@ pub fn scan_source(
                         name: unit.name.clone(),
                         line_span: (unit::byte_to_line(src, lo), unit::byte_to_line(src, hi)),
                         parse_degraded: unit.parse_degraded,
+                        role: unit.role,
                     }
                 };
                 // Spec §2: a region's baseline key is the hash of the run's
@@ -1172,7 +1174,10 @@ pub fn scan_source(
                         inline_chain: None,
                         members: vec![mem(ua, r.tok_a), mem(ub, r.tok_b)],
                     },
-                    units[ua].is_test && units[ub].is_test,
+                    config
+                        .tests
+                        .route
+                        .is_test_finding([units[ua].role, units[ub].role]),
                 ));
             }
         }
@@ -1192,7 +1197,13 @@ pub fn scan_source(
 
     // ---- assemble, apply test policy, rank ----
     let mut main: Vec<Group> = Vec::new();
-    let all_test = |members: &[usize]| members.iter().all(|&i| units[i].is_test);
+    // Test-only finding (spec §5.1, `[tests] route`): every member is routed test code.
+    let all_test = |members: &[usize]| {
+        config
+            .tests
+            .route
+            .is_test_finding(members.iter().map(|&i| units[i].role))
+    };
 
     let mut test_groups: Vec<Group> = Vec::new();
     let push_policied =
@@ -1214,9 +1225,13 @@ pub fn scan_source(
     // O(repeats × units), which dominated the assemble phase at kernel scale
     // (98% of assemble time on the drivers/net corpus). Index test units by
     // (file, name) once — same predicate, now an O(1) hash lookup per repeat.
-    let test_unit_keys = test_unit_key_index(&units, internal_repeats.is_empty());
+    let test_unit_roles = test_unit_role_index(&units, internal_repeats.is_empty());
     for r in &internal_repeats {
-        let is_test_repeat = test_unit_keys.contains(&(r.file.as_path(), r.unit_name.as_str()));
+        let repeat_role = test_unit_roles
+            .get(&(r.file.as_path(), r.unit_name.as_str()))
+            .copied()
+            .unwrap_or_default();
+        let is_test_repeat = config.tests.route.is_test_finding([repeat_role]);
         // Report gate (D73): a run whose ONE repetition is tiny, or which is a
         // single-statement literal table, is not an actionable internal repeat. Counted,
         // never silent. The fold already happened — this only drops the finding.
@@ -1254,6 +1269,7 @@ pub fn scan_source(
                 name: r.unit_name.clone(),
                 line_span: r.line_span,
                 parse_degraded: false,
+                role: repeat_role,
             }],
         };
         push_policied(g, is_test_repeat, &mut main, &mut test_groups);
@@ -1472,22 +1488,22 @@ fn rank(groups: &mut [Group], prefix: &str) {
     }
 }
 
-/// Index of (file, name) pairs belonging to some `is_test` unit — the perf
-/// fix for the internal-repeat test-policy scan in `scan()`, which used to
-/// re-run `units.iter().any(...)` per repeat (O(repeats × units); dominated
-/// the assemble phase at kernel scale). Same predicate, memoized once:
-/// O(units) to build, O(1) per lookup. `skip` (true when there are no
-/// repeats to look up) avoids the O(units) build entirely when it would go
-/// unused.
-fn test_unit_key_index(units: &[Unit], skip: bool) -> HashSet<(&Path, &str)> {
+/// The role of each (file, name) that some test-code unit holds — the perf fix for the
+/// internal-repeat test-policy lookup in `scan()`, which used to re-run `units.iter().any(...)`
+/// per repeat (O(repeats × units); dominated the assemble phase at kernel scale). Built once in
+/// O(units), O(1) per lookup. Two units sharing a (file, name) keep the higher role
+/// (`TestBody` > `TestSupport`), so `route.takes(role)` answers "does any such unit count";
+/// production keys are absent (lookup default). `skip` (no repeats to look up) avoids the build.
+fn test_unit_role_index(units: &[Unit], skip: bool) -> HashMap<(&Path, &str), testrole::UnitRole> {
+    let mut idx: HashMap<(&Path, &str), testrole::UnitRole> = HashMap::new();
     if skip {
-        return HashSet::new();
+        return idx;
     }
-    units
-        .iter()
-        .filter(|u| u.is_test)
-        .map(|u| (u.file.as_path(), u.name.as_str()))
-        .collect()
+    for u in units.iter().filter(|u| u.role.is_test_code()) {
+        let e = idx.entry((u.file.as_path(), u.name.as_str())).or_default();
+        *e = (*e).max(u.role);
+    }
+    idx
 }
 
 #[cfg(test)]
@@ -1520,6 +1536,7 @@ mod tests {
                         name: "f".into(),
                         line_span: (1, 9),
                         parse_degraded: false,
+                        role: testrole::UnitRole::Production,
                     })
                     .collect(),
             };
@@ -1546,7 +1563,7 @@ mod tests {
         );
     }
 
-    fn mk_unit(file: &str, name: &str, is_test: bool) -> Unit {
+    fn mk_unit(file: &str, name: &str, role: testrole::UnitRole) -> Unit {
         Unit {
             file: PathBuf::from(file),
             lang: lang::Lang::Rust,
@@ -1555,7 +1572,7 @@ mod tests {
             line_span: (0, 0),
             token_count: 10,
             parse_degraded: false,
-            is_test,
+            role,
             accept_drift: false,
             fingerprint: 0,
             tree: unit::TreeSlot::Resident(tree::NormNode::new("Unit", None, (0, 0), Vec::new())),
@@ -1564,18 +1581,23 @@ mod tests {
     }
 
     /// The original O(units) per-lookup scan, kept only as the
-    /// differential-test oracle for `test_unit_key_index`.
-    fn brute_is_test_repeat(units: &[Unit], file: &Path, name: &str) -> bool {
+    /// differential-test oracle for `test_unit_role_index`.
+    fn brute_is_test_repeat(
+        units: &[Unit],
+        route: testrole::TestRoute,
+        file: &Path,
+        name: &str,
+    ) -> bool {
         units
             .iter()
-            .any(|u| u.file == file && u.name == name && u.is_test)
+            .any(|u| u.file == file && u.name == name && route.takes(u.role))
     }
 
     #[test]
-    fn test_unit_key_index_matches_brute_force_oracle() {
+    fn test_unit_role_index_matches_brute_force_oracle() {
         // Deterministic LCG (no external rand dependency), mirroring the
         // `contained_flags` oracle test in group.rs: many random
-        // file/name/is_test unit shapes, checked against every (file, name)
+        // file/name/role unit shapes, checked against every (file, name)
         // combination that appears, both hit and miss.
         use crate::test_utils::Lcg;
 
@@ -1591,30 +1613,36 @@ mod tests {
                 .map(|_| {
                     let file = &files[rng.range(file_count) as usize];
                     let name = &names[rng.range(name_count) as usize];
-                    let is_test = rng.range(2) == 0;
-                    mk_unit(file, name, is_test)
+                    let role = [
+                        testrole::UnitRole::Production,
+                        testrole::UnitRole::TestSupport,
+                        testrole::UnitRole::TestBody,
+                    ][rng.range(3) as usize];
+                    mk_unit(file, name, role)
                 })
                 .collect();
 
-            let index = test_unit_key_index(&units, false);
-
-            // Every (file, name) combination that appears anywhere, not just
-            // among the generated units — exercises misses as well as hits.
-            for file in &files {
-                for name in &names {
-                    let path = Path::new(file.as_str());
-                    let expected = brute_is_test_repeat(&units, path, name);
-                    let actual = index.contains(&(path, name.as_str()));
-                    assert_eq!(actual, expected, "seed {seed} file {file} name {name}");
+            let index = test_unit_role_index(&units, false);
+            for route in [testrole::TestRoute::Body, testrole::TestRoute::Context] {
+                // Every (file, name) combination that appears anywhere, not just
+                // among the generated units — exercises misses as well as hits.
+                for file in &files {
+                    for name in &names {
+                        let path = Path::new(file.as_str());
+                        let expected = brute_is_test_repeat(&units, route, path, name);
+                        let role = index.get(&(path, name.as_str())).copied();
+                        let actual = route.is_test_finding([role.unwrap_or_default()]);
+                        assert_eq!(actual, expected, "seed {seed} file {file} name {name}");
+                    }
                 }
             }
         }
     }
 
     #[test]
-    fn test_unit_key_index_skip_is_empty() {
-        let units = vec![mk_unit("a.rs", "n", true)];
-        let index = test_unit_key_index(&units, true);
+    fn test_unit_role_index_skip_is_empty() {
+        let units = vec![mk_unit("a.rs", "n", testrole::UnitRole::TestBody)];
+        let index = test_unit_role_index(&units, true);
         assert!(index.is_empty());
     }
 

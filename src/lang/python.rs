@@ -2,7 +2,7 @@
 
 use super::{
     LanguageProfile, child_field, collect_pattern_idents, count_self_calls, is_raw_ident,
-    path_is_testy, raw_name, synth_call, synth_ident,
+    raw_name, synth_call, synth_ident,
 };
 use crate::intern::{Field, Kind};
 use crate::tree::{Bucket, Label, NormNode};
@@ -251,25 +251,14 @@ impl LanguageProfile for PythonProfile {
         node.kind == *CONTINUE_STATEMENT
     }
 
-    fn unit_is_test(&self, node: tree_sitter::Node, src: &str, name: &str, path: &Path) -> bool {
-        if name.starts_with("test_") || name.ends_with("_test") || path_is_testy(path) {
-            return true;
-        }
-        // Decorators live on the wrapping decorated_definition.
-        if let Some(parent) = node.parent()
-            && parent.kind() == "decorated_definition"
-        {
-            let text = parent
-                .utf8_text(src.as_bytes())
-                .unwrap_or_default()
-                .lines()
-                .take_while(|l| l.trim_start().starts_with('@'))
-                .collect::<String>();
-            if text.contains("pytest") || text.contains("fixture") || text.contains("test") {
-                return true;
-            }
-        }
-        false
+    fn unit_role(
+        &self,
+        node: tree_sitter::Node,
+        src: &str,
+        name: &str,
+        path: &Path,
+    ) -> crate::testrole::UnitRole {
+        crate::frontend::unit_role_for(crate::lang::Lang::Python, node, src, name, path)
     }
 
     // ---- Phase 3: inliner hooks (spec §5.4) ----

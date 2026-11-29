@@ -286,7 +286,25 @@ impl Frontend for C {
     /// secondary/confirming signal for a file that matches neither — a `kunit_test_suite(`/
     /// `kunit_test_suite_with_init(` registration call anywhere in the file (a cheap, grep-safe
     /// substring check; KUnit's registration API name is stable and unlikely to collide).
-    fn unit_is_test(&self, _node: Node, src: &str, _name: &str, path: &std::path::Path) -> bool {
+    fn unit_role(
+        &self,
+        node: Node,
+        src: &str,
+        name: &str,
+        path: &std::path::Path,
+    ) -> crate::testrole::UnitRole {
+        // The body/support split is built for Rust only; this language's test code all
+        // classifies as `TestBody`, which routes exactly as before the split.
+        if is_test_unit(node, src, name, path) {
+            crate::testrole::UnitRole::TestBody
+        } else {
+            crate::testrole::UnitRole::Production
+        }
+    }
+}
+
+/// This language's test-code predicate (any test code, body or support).
+fn is_test_unit(_node: Node, src: &str, _name: &str, path: &std::path::Path) -> bool {
         let fname = path
             .file_name()
             .and_then(|f| f.to_str())
@@ -298,7 +316,6 @@ impl Frontend for C {
             return true;
         }
         src.contains("kunit_test_suite(") || src.contains("kunit_test_suite_with_init(")
-    }
 }
 
 /// Strip a declarator down to its bound `identifier`, descending through any wrapper that
@@ -969,12 +986,12 @@ mod tests {
             .named_child(0)
             .expect("a function_definition");
 
-        assert!(super::C.unit_is_test(node, src, "f", Path::new("foo_test.c")));
-        assert!(super::C.unit_is_test(node, src, "f", Path::new("foo-test.c")));
-        assert!(super::C.unit_is_test(node, src, "f", Path::new("tests/foo.c")));
-        assert!(!super::C.unit_is_test(node, src, "f", Path::new("foo.c")));
+        assert!(super::is_test_unit(node, src, "f", Path::new("foo_test.c")));
+        assert!(super::is_test_unit(node, src, "f", Path::new("foo-test.c")));
+        assert!(super::is_test_unit(node, src, "f", Path::new("tests/foo.c")));
+        assert!(!super::is_test_unit(node, src, "f", Path::new("foo.c")));
 
         let kunit_src = "void f(void) {}\nkunit_test_suite(my_suite);\n";
-        assert!(super::C.unit_is_test(node, kunit_src, "f", Path::new("foo.c")));
+        assert!(super::is_test_unit(node, kunit_src, "f", Path::new("foo.c")));
     }
 }

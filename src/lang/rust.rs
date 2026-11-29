@@ -2,7 +2,7 @@
 
 use super::{
     LanguageProfile, child_field, collect_pattern_idents, count_self_calls, is_raw_ident,
-    path_is_testy, raw_name, synth_call, synth_ident,
+    raw_name, synth_call, synth_ident,
 };
 use crate::intern::{Field, Kind};
 use crate::ir::field::id::{BODY, LEFT, RIGHT, VALUE};
@@ -225,23 +225,14 @@ impl LanguageProfile for RustProfile {
             && node.children[0].kind == *CONTINUE_EXPRESSION
     }
 
-    fn unit_is_test(&self, node: tree_sitter::Node, src: &str, name: &str, path: &Path) -> bool {
-        if name.starts_with("test_") || path_is_testy(path) {
-            return true;
-        }
-        // #[test]-style attributes are preceding siblings of the fn item.
-        let mut prev = node.prev_named_sibling();
-        while let Some(sib) = prev {
-            if sib.kind() != "attribute_item" {
-                break;
-            }
-            let text = sib.utf8_text(src.as_bytes()).unwrap_or_default();
-            if text.contains("test") || text.contains("bench") {
-                return true;
-            }
-            prev = sib.prev_named_sibling();
-        }
-        false
+    fn unit_role(
+        &self,
+        node: tree_sitter::Node,
+        src: &str,
+        name: &str,
+        path: &Path,
+    ) -> crate::testrole::UnitRole {
+        crate::frontend::unit_role_for(crate::lang::Lang::Rust, node, src, name, path)
     }
 
     // ---- Phase 3: inliner hooks (spec §5.4) ----

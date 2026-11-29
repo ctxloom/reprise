@@ -269,8 +269,15 @@ pub trait LanguageProfile: Sync {
     /// Is this child a trailing `continue` (redundant at loop-body tail)?
     fn is_continue_stmt(&self, node: &NormNode) -> bool;
 
-    /// Test-unit recognition (spec §5.1 test-code policy).
-    fn unit_is_test(&self, node: tree_sitter::Node, src: &str, name: &str, path: &Path) -> bool;
+    /// The unit's role (spec §5.1 test-code policy; [`crate::testrole`]). A language with an
+    /// IR frontend delegates to it (`frontend::unit_role_for`): one classifier per language.
+    fn unit_role(
+        &self,
+        node: tree_sitter::Node,
+        src: &str,
+        name: &str,
+        path: &Path,
+    ) -> crate::testrole::UnitRole;
 
     // ---- Phase 3: best-effort inliner (spec §5.4) ----
 

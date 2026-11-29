@@ -549,6 +549,7 @@ pub fn run(
                     name: bm.name.clone(),
                     line_span,
                     parse_degraded: false,
+                    role: crate::testrole::UnitRole::Production,
                 };
                 if is_touched {
                     touched_accepts &= unit.is_some_and(|u| u.accept_drift);

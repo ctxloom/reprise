@@ -61,13 +61,19 @@ pub fn pair_tier_cfg(sources: &[(&str, &str)], cfg: &Config) -> Option<String> {
 }
 
 /// Whether the single unit extracted from `src` (named `filename`, language `lang`) is
-/// classified as test code (spec §5.1). The `lang` parameter is the only per-suite variation
-/// the four copies had — the rest of the body was identical.
+/// classified as test code of either kind (spec §5.1).
 pub fn is_test_unit(src: &str, filename: &str, lang: Lang) -> bool {
+    let roles = unit_roles(src, filename, lang);
+    assert_eq!(roles.len(), 1);
+    roles[0].1.is_test_code()
+}
+
+/// `(name, role)` of every unit extracted from `src` (named `filename`, language `lang`), in
+/// extraction order (spec §5.1; `reprise::testrole`).
+pub fn unit_roles(src: &str, filename: &str, lang: Lang) -> Vec<(String, reprise::testrole::UnitRole)> {
     let (units, _) =
         reprise::unit::extract_file_units(Path::new(filename), src, lang, &Config::default());
-    assert_eq!(units.len(), 1);
-    units[0].is_test
+    units.into_iter().map(|u| (u.name, u.role)).collect()
 }
 
 /// Assert the historical loop/recursion-lowered tree of the OUTER unit in `src` has no orphan
