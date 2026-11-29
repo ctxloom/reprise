@@ -10,14 +10,13 @@
 //! what §7.4(d) hand-labels — reported in their own section, never failing CI.
 
 use crate::config::Config;
-use crate::intern::{Kind, LabelInterner};
-use crate::ir::kind;
-use crate::lang::{Lang, LanguageProfile, child_field};
+use crate::inline::Shapes;
+use crate::intern::LabelInterner;
+use crate::lang::Lang;
 use crate::report::{Group, Tier};
 use crate::tree::{Label, NormNode};
-use crate::unit::{self, Unit};
+use crate::unit::Unit;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::LazyLock;
 
 /// Signature element: callee name + control context. Public because the fused
 /// digest pass ([`crate::digest`]) carries each plain unit's call multiset.
@@ -315,119 +314,6 @@ struct Flags {
     loop_depth: u8,
     in_branch: bool,
     tail: bool,
-}
-
-/// Branch-context kinds across the supported languages; post-normalization
-/// both languages express branching through these.
-fn is_branchy(kind: Kind) -> bool {
-    static BRANCHY: LazyLock<HashSet<Kind>> = LazyLock::new(|| {
-        [
-            "if_expression",
-            "if_statement",
-            "elif_clause",
-            "else_clause",
-            "match_expression",
-            "match_arm",
-            "match_statement",
-            "case_clause",
-            "try_statement",
-            "try_expression",
-            "except_clause",
-            "conditional_expression",
-        ]
-        .into_iter()
-        .map(Kind::intern)
-        .collect()
-    });
-    BRANCHY.contains(&kind)
-}
-
-fn is_return_kind(kind: Kind) -> bool {
-    static RETURNY: LazyLock<HashSet<Kind>> = LazyLock::new(|| {
-        ["return_expression", "return_statement"]
-            .into_iter()
-            .map(Kind::intern)
-            .collect()
-    });
-    RETURNY.contains(&kind)
-}
-
-/// The tree-shape primitives `extract_calls` reads through, so one extraction serves
-/// both the historical per-grammar trees and the canonical IR (`normalizer = "ir"`),
-/// mirroring [`crate::inline::Shapes`]. The `Historical` arm reproduces the per-language
-/// [`LanguageProfile`] hooks byte-for-byte; the `Ir` arm returns the canonical constants
-/// (`docs/SIMILARITY-IR.md`) — the call/loop/branch/return kinds, and the `callee` field.
-/// The discriminating signal (rare-callee names) is identical either way: a free callee
-/// lowers to `Call{ callee: Var@callee External(name) }`, and the IR keeps external names
-/// verbatim (only bound locals are abstracted), so [`callee_name`]'s `External` walk reads
-/// the same function names off both forms.
-#[derive(Clone, Copy)]
-enum Shapes {
-    Historical(&'static dyn LanguageProfile),
-    Ir,
-}
-
-impl Shapes {
-    /// Pick the shape family a unit was extracted with — IR when the active normalizer is
-    /// `"ir"` and `lang` has a frontend, else the historical profile (also the TS/Kotlin
-    /// fallback under `normalizer = "ir"`, §9 P2) — mirroring the inline tier's selector so
-    /// mixed scans resolve per-unit.
-    fn for_lang(lang: Lang, cfg: &Config) -> Shapes {
-        if unit::is_ir(lang, cfg) {
-            Shapes::Ir
-        } else {
-            Shapes::Historical(lang.profile())
-        }
-    }
-
-    fn call_kind(&self) -> Kind {
-        match self {
-            Shapes::Historical(p) => p.call_kind(),
-            Shapes::Ir => kind::id::CALL,
-        }
-    }
-
-    /// The callee subtree of a call: historical `function` field, IR `callee` field.
-    fn callee<'a>(&self, node: &'a NormNode) -> Option<&'a NormNode> {
-        match self {
-            Shapes::Historical(_) => child_field(node, "function"),
-            Shapes::Ir => child_field(node, "callee"),
-        }
-    }
-
-    fn is_loop(&self, node: &NormNode) -> bool {
-        match self {
-            Shapes::Historical(p) => p.is_loop_core(node),
-            Shapes::Ir => node.kind == kind::id::LOOP,
-        }
-    }
-
-    fn is_branch(&self, node: &NormNode) -> bool {
-        match self {
-            Shapes::Historical(_) => is_branchy(node.kind),
-            Shapes::Ir => node.kind == kind::id::BRANCH,
-        }
-    }
-
-    fn is_return(&self, node: &NormNode) -> bool {
-        match self {
-            Shapes::Historical(_) => is_return_kind(node.kind),
-            Shapes::Ir => node.kind == kind::id::RETURN,
-        }
-    }
-
-    /// The block-tail node whose call shares tail context with `return`s. On the historical
-    /// trees this is the body's last child (a bare block-tail `f(x)`). On the IR the frontend
-    /// has already pushed every tail expression into an explicit `Return` (return-position
-    /// lowering), so `is_return` alone carries tail context; the pointer heuristic is then not
-    /// only redundant but wrong — the last body node is often a trailing `Loop` (a `for`'s tail
-    /// return fuses into its exit arm), which would leak `tail` onto the whole loop body.
-    fn tail_node<'a>(&self, tree: &'a NormNode) -> Option<&'a NormNode> {
-        match self {
-            Shapes::Historical(_) => child_field(tree, "body").and_then(|b| b.children.last()),
-            Shapes::Ir => None,
-        }
-    }
 }
 
 fn extract_calls(

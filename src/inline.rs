@@ -36,8 +36,10 @@ static EXPRESSION_STATEMENT: LazyLock<Kind> =
 static MACRO_INVOCATION: LazyLock<Kind> = LazyLock::new(|| Kind::intern("macro_invocation"));
 static PARAM_FIELD: LazyLock<Field> = LazyLock::new(|| Field::intern("param"));
 
-/// The tree-shape primitives the inliner reads through, so one algorithm serves
-/// both the historical per-grammar trees and the canonical IR (`normalizer = "ir"`).
+/// The tree-shape primitives the inliner and the api-profile tier (`crate::api`) read
+/// through, so one algorithm serves both the historical per-grammar trees and the
+/// canonical IR (`normalizer = "ir"`). This is the only such shim: the api tier's
+/// call/loop/branch/return/tail queries are methods here, not a second enum.
 /// The `Historical` arm reproduces the per-language [`LanguageProfile`] hooks
 /// byte-for-byte; the `Ir` arm returns the canonical constants
 /// (`docs/SIMILARITY-IR.md`), language-neutral except the expression-block
@@ -53,9 +55,8 @@ impl Shapes {
     /// is `"ir"` and `lang` has a frontend, else the historical profile (which also
     /// covers the TS/Kotlin fallback under `normalizer = "ir"`, §9 P2).
     pub fn for_lang(lang: Lang, cfg: &Config) -> Shapes {
-        // Single IR-eligibility predicate, shared with the api tier's selector
-        // (`api::Shapes::for_lang`), so the two can't drift (they once re-spelled
-        // this condition independently).
+        // `unit::is_ir` is the single IR-eligibility predicate, so the shape family
+        // always agrees with the normalizer extraction used.
         if crate::unit::is_ir(lang, cfg) {
             Shapes::Ir(lang)
         } else {
@@ -63,7 +64,7 @@ impl Shapes {
         }
     }
 
-    fn call_kind(&self) -> Kind {
+    pub(crate) fn call_kind(&self) -> Kind {
         match self {
             Shapes::Historical(p) => p.call_kind(),
             Shapes::Ir(_) => kind::id::CALL,
@@ -112,7 +113,7 @@ impl Shapes {
         }
         match self {
             Shapes::Historical(_) => {
-                let f = child_field(node, "function")?;
+                let f = self.callee(node)?;
                 if f.kind != *IDENTIFIER {
                     return None;
                 }
@@ -126,7 +127,7 @@ impl Shapes {
                 Some((name.clone(), args.children.iter().collect()))
             }
             Shapes::Ir(_) => {
-                let f = child_field(node, "callee")?;
+                let f = self.callee(node)?;
                 if f.kind != kind::id::VAR {
                     return None;
                 }
@@ -257,6 +258,86 @@ impl Shapes {
             Shapes::Ir(_) => false,
         }
     }
+
+    /// The callee subtree of a call: historical `function` field, IR `callee` field.
+    pub(crate) fn callee<'a>(&self, node: &'a NormNode) -> Option<&'a NormNode> {
+        match self {
+            Shapes::Historical(_) => child_field(node, "function"),
+            Shapes::Ir(_) => child_field(node, "callee"),
+        }
+    }
+
+    /// The lowered loop core (historical `loop`/`while True`, IR `Loop`).
+    pub(crate) fn is_loop(&self, node: &NormNode) -> bool {
+        match self {
+            Shapes::Historical(p) => p.is_loop_core(node),
+            Shapes::Ir(_) => node.kind == kind::id::LOOP,
+        }
+    }
+
+    /// A branch-context node (historical if/match/try kinds, IR `Branch`).
+    pub(crate) fn is_branch(&self, node: &NormNode) -> bool {
+        match self {
+            Shapes::Historical(_) => is_branchy(node.kind),
+            Shapes::Ir(_) => node.kind == kind::id::BRANCH,
+        }
+    }
+
+    /// A return statement/expression (historical grammar kinds, IR `Return`).
+    pub(crate) fn is_return(&self, node: &NormNode) -> bool {
+        match self {
+            Shapes::Historical(_) => is_return_kind(node.kind),
+            Shapes::Ir(_) => node.kind == kind::id::RETURN,
+        }
+    }
+
+    /// The block-tail node whose call shares tail context with `return`s. On the historical
+    /// trees this is the body's last child (a bare block-tail `f(x)`). On the IR the frontend
+    /// has already pushed every tail expression into an explicit `Return` (return-position
+    /// lowering), so `is_return` alone carries tail context; the pointer heuristic is then not
+    /// only redundant but wrong — the last body node is often a trailing `Loop` (a `for`'s tail
+    /// return fuses into its exit arm), which would leak `tail` onto the whole loop body.
+    pub(crate) fn tail_node<'a>(&self, tree: &'a NormNode) -> Option<&'a NormNode> {
+        match self {
+            Shapes::Historical(_) => child_field(tree, "body").and_then(|b| b.children.last()),
+            Shapes::Ir(_) => None,
+        }
+    }
+}
+
+/// Branch-context kinds across the supported languages; post-normalization
+/// both languages express branching through these.
+fn is_branchy(kind: Kind) -> bool {
+    static BRANCHY: LazyLock<HashSet<Kind>> = LazyLock::new(|| {
+        [
+            "if_expression",
+            "if_statement",
+            "elif_clause",
+            "else_clause",
+            "match_expression",
+            "match_arm",
+            "match_statement",
+            "case_clause",
+            "try_statement",
+            "try_expression",
+            "except_clause",
+            "conditional_expression",
+        ]
+        .into_iter()
+        .map(Kind::intern)
+        .collect()
+    });
+    BRANCHY.contains(&kind)
+}
+
+fn is_return_kind(kind: Kind) -> bool {
+    static RETURNY: LazyLock<HashSet<Kind>> = LazyLock::new(|| {
+        ["return_expression", "return_statement"]
+            .into_iter()
+            .map(Kind::intern)
+            .collect()
+    });
+    RETURNY.contains(&kind)
 }
 
 pub struct Def {
