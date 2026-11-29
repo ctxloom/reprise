@@ -1096,6 +1096,34 @@ pub(crate) fn bind_pattern_idents(node: &mut NormNode) {
     }
 }
 
+/// A lambda whose `parameters` field lists plain `identifier` params and whose `body` field is
+/// one expression — Python `lambda x: e` and Rust `|x| e` — → `Lambda{ x@param, e@body }`
+/// (§5 `Lambda`). Any other parameter shape (patterns, typed params) is not a param here.
+pub(crate) fn lower_simple_lambda(
+    fe: &dyn Frontend,
+    node: Node,
+    field: Option<&str>,
+    span: (u32, u32),
+    src: &str,
+    log: &mut TransformLog,
+) -> NormNode {
+    let mut params = Vec::new();
+    if let Some(pl) = node.child_by_field_name("parameters") {
+        let mut c = pl.walk();
+        for p in pl.named_children(&mut c) {
+            if p.kind() == "identifier"
+                && let Some(v) = fe.lower_node(p, Some("param"), src, log)
+            {
+                params.push(v);
+            }
+        }
+    }
+    let body = node
+        .child_by_field_name("body")
+        .and_then(|b| fe.lower_node(b, Some("body"), src, log));
+    make_lambda(params, body, field, span)
+}
+
 /// `Lambda{ params…, body }` from already-lowered `@param` vars and a body node.
 pub(crate) fn make_lambda(
     params: Vec<NormNode>,

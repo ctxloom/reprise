@@ -4,8 +4,9 @@
 
 use super::Lowering as L;
 use super::{
-    Frontend, bind_pattern_idents, block_wrap, case_guard, lower_assign, lower_source, lower_unit,
-    make_arm, make_branch, make_index, make_lambda, make_multi_assign, native, push_else_arm,
+    Frontend, bind_pattern_idents, block_wrap, case_guard, lower_assign, lower_simple_lambda,
+    lower_source, lower_unit, make_arm, make_branch, make_index, make_multi_assign, native,
+    push_else_arm,
 };
 use crate::ir::kind;
 use crate::ir::transform::TransformLog;
@@ -72,6 +73,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("mut_pattern", L::Unwrap),
     ("reference_pattern", L::Unwrap),
     ("parenthesized_expression", L::DropParens),
+    ("closure_expression", L::Std(lower_simple_lambda)),
     // Comments, attributes, lifetimes and the bare `mut` specifier carry no similarity
     // signal — dropped (spec §5.2.1/§5.2.7; Type-1 convergence).
     ("line_comment", L::Drop),
@@ -88,7 +90,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
 /// grammar. The residue is the irreducible per-language quirks the table can't express:
 /// subject-folded `match` ([`lower_match`]), tuple-assign ([`lower_assignment_rust`]), the
 /// `let` binding rule ([`lower_let_rust`]), and the non-uniform inline lowerings
-/// (`index`/`reference`/`range`/`closure`) — plus the tail-return path ([`Rust::lower_fn_body`]
+/// (`index`/`reference`/`range`) — plus the tail-return path ([`Rust::lower_fn_body`]
 /// → [`lower_tail`]/[`return_tail`]) and the deeper discriminants those helpers test, and the
 /// parameter kind [`Rust::lower_params`] matches on (another hand-written, non-`lower_node` path).
 ///
@@ -102,7 +104,6 @@ pub(crate) const RESIDUE_KINDS: &[&str] = &[
     "match_expression",      // subject-fold → Branch (lower_match)
     "reference_expression",  // &x / &mut x → Unop (lower_reference)
     "range_expression",      // a..b / a..=b → Binop (lower_range)
-    "closure_expression",    // |x| e → Lambda (lower_closure)
     "index_expression",      // xs[i] → Index (inline make_index)
     "let_declaration",       // let PAT = v (lower_let_rust)
     "assignment_expression", // x = v / (a, b) = (X, Y) (lower_assignment_rust)
@@ -145,7 +146,6 @@ impl Frontend for Rust {
             "match_expression" => Some(lower_match(self, node, field, span, src, log, false)),
             "reference_expression" => Some(lower_reference(self, node, field, span, src, log)),
             "range_expression" => Some(lower_range(self, node, field, span, src, log)),
-            "closure_expression" => Some(lower_closure(self, node, field, span, src, log)),
             "index_expression" => {
                 let base = node
                     .named_child(0)
@@ -614,32 +614,6 @@ fn lower_range(
         }
     }
     NormNode::new(kind::BINOP, field, span, children)
-}
-
-/// `|x| body` → `Lambda{ x@param, body }` (§5 `Lambda`).
-fn lower_closure(
-    fe: &Rust,
-    node: Node,
-    field: Option<&str>,
-    span: (u32, u32),
-    src: &str,
-    log: &mut TransformLog,
-) -> NormNode {
-    let mut params = Vec::new();
-    if let Some(pl) = node.child_by_field_name("parameters") {
-        let mut c = pl.walk();
-        for p in pl.named_children(&mut c) {
-            if p.kind() == "identifier"
-                && let Some(v) = fe.lower_node(p, Some("param"), src, log)
-            {
-                params.push(v);
-            }
-        }
-    }
-    let body = node
-        .child_by_field_name("body")
-        .and_then(|b| fe.lower_node(b, Some("body"), src, log));
-    make_lambda(params, body, field, span)
 }
 
 // ---- Test role: attributes and `cfg` predicates (`unit_role`) -----------------------------

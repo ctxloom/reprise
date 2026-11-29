@@ -5,8 +5,8 @@
 
 use super::Lowering as L;
 use super::{
-    Frontend, bind_pattern_idents, case_guard, lower_assign, lower_source, lower_unary_field,
-    lower_unit, make_arm, make_branch, make_index, make_lambda, make_multi_assign, native,
+    Frontend, bind_pattern_idents, case_guard, lower_assign, lower_simple_lambda, lower_source,
+    lower_unary_field, lower_unit, make_arm, make_branch, make_index, make_multi_assign, native,
     push_else_arm,
 };
 use crate::ir::kind;
@@ -37,7 +37,7 @@ pub(crate) struct Python;
 /// the Rust increment-1 pattern with the [`super::Lowering::Std`] variant. Every **uniform** arm — a
 /// CST kind handled by a *shared* [`super`] helper — is data exactly as in Rust; Python's
 /// **language-local** lowerings (`lower_if_py`, `lower_ternary`, `lower_match_py`, `lower_comparison`,
-/// `lower_lambda`, `lower_assignment_py`, and the `not` → `!` adapter [`lower_not_py`]) ride in the
+/// `lower_assignment_py`, and the `not` → `!` adapter [`lower_not_py`]) ride in the
 /// table as `Std` fn-pointers rather than a hand-written residue list. The runtime dispatch reads this
 /// exact table via [`super::lookup`] + [`super::dispatch`]; only the genuinely irreducible quirk that
 /// the table can't express — the inline `subscript` construction — stays residue (see [`RESIDUE_KINDS`]).
@@ -51,7 +51,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("conditional_expression", L::Std(lower_ternary)),
     ("match_statement", L::Std(lower_match_py)),
     ("comparison_operator", L::Std(lower_comparison)),
-    ("lambda", L::Std(lower_lambda)),
+    ("lambda", L::Std(lower_simple_lambda)),
     ("assignment", L::Std(lower_assignment_py)),
     // `not x` → `!x` (the shared `lower_unary_field` with Python's `argument` field name pinned).
     ("not_operator", L::Std(lower_not_py)),
@@ -544,32 +544,6 @@ fn lower_comparison(
     }
     acc.field = field.map(Into::into);
     acc
-}
-
-/// `lambda x: e` → `Lambda{ x@param, e@body }` (§5 `Lambda`).
-fn lower_lambda(
-    fe: &dyn Frontend,
-    node: Node,
-    field: Option<&str>,
-    span: (u32, u32),
-    src: &str,
-    log: &mut TransformLog,
-) -> NormNode {
-    let mut params = Vec::new();
-    if let Some(pl) = node.child_by_field_name("parameters") {
-        let mut c = pl.walk();
-        for p in pl.named_children(&mut c) {
-            if p.kind() == "identifier"
-                && let Some(v) = fe.lower_node(p, Some("param"), src, log)
-            {
-                params.push(v);
-            }
-        }
-    }
-    let body = node
-        .child_by_field_name("body")
-        .and_then(|b| fe.lower_node(b, Some("body"), src, log));
-    make_lambda(params, body, field, span)
 }
 
 /// Python `not x` → `Unop{ !, x }`: the shared [`lower_unary_field`] with Python's `argument` field
