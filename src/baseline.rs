@@ -29,6 +29,9 @@ pub struct BaselineEntry {
     pub section: String,
     /// Divergence snapshot: the drift-tracking reference point (spec §6).
     pub divergence: f64,
+    /// The group's prominence at the base ref (D75): an inconsistent update of a micro group
+    /// is itself micro and never gates `check`.
+    pub prominence: crate::report::Prominence,
     pub members: Vec<BaselineMember>,
 }
 
@@ -60,6 +63,7 @@ fn entry_of(group: &Group, section: &str, root: &Path) -> BaselineEntry {
         tier: group.tier.to_string(),
         section: section.to_string(),
         divergence: group.divergence,
+        prominence: group.prominence,
         members: group
             .members
             .iter()

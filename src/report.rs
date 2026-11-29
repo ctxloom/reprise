@@ -116,7 +116,9 @@ pub struct Member {
 /// everywhere a finding's weight matters: `Micro` ranks below every `Substantial` finding,
 /// never gates `check`, maps to SARIF level `note`, and is counted separately in the
 /// summary line. Assigned once at assembly by `group::prominence`. Serialized lowercase.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Prominence {
     /// A full finding.

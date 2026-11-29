@@ -382,7 +382,8 @@ retired for new ones.
 Every group carries a `prominence`: `"substantial"` or `"micro"`. A micro group — an
 `exact-region` below `[report] micro_region_tokens`, or a `near-normalized` group below
 `[report] micro_near_tokens` that is not replicated across three members in two files — is
-still reported, but ranks below every substantial group, never fails `check`, is emitted at
+still reported, but ranks below every substantial group, never fails `check` (nor does an
+inconsistent update of it), is emitted at
 SARIF level `note`, and is counted apart in the summary line
 (`near-normalized: N substantial of M`). `token_count` counts source-present tokens: for
 an `inline-assisted` group, the members' own code, not the spliced helper.

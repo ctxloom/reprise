@@ -34,6 +34,8 @@ The initial implementation, built in four phases against the Rev 9 spec
   `-`, `&`, `*`, `?`, comparisons, arithmetic, logical, assignment, ranges) are now
   leaves of the token tree on both normalizers; delimiters, separators and path
   punctuation are still dropped. Macros stay unexpanded (D44).
+- **An inconsistent update of a micro group is micro (D81).** The finding carries its base
+  group's prominence (stored in the base-state snapshot), so it never fails `check`.
 - **`prominence` on every group (D75).** `"substantial"` or `"micro"`, one
   classification for both micro notions: `exact-region` below `micro_region_tokens`,
   and — new — `near-normalized` below `[report] micro_near_tokens` (60) unless

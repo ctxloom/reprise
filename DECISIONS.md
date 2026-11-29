@@ -2490,3 +2490,21 @@ version.
 
 **Limits.** Keywords inside a token tree (`as`, `if`, `mut`, `move`) are still dropped: a macro
 argument `x as u8` matches `x`. Unmeasured; extend the allowlist with labels if it bites.
+
+## D81 — An inconsistent-update finding carries its group's prominence (2026-11-28)
+
+**The defect.** `check` built every inconsistent-update finding as `Prominence::Substantial` and
+gated it on tier alone, so a drifted micro group failed `check`, contradicting D75 ("micro never
+gates"). `tests/check_baseline.rs::inconsistent_update_on_a_micro_group_is_micro_and_does_not_fail`
+was red on this branch before the fix (a micro `near-normalized` pair, one member edited: the IU
+finding came back `Substantial` and failing; `out-precision-2/u3b-red.txt`).
+
+**Decision.** The base-state snapshot stores each group's prominence (`BaselineEntry::prominence`,
+from the base scan). The IU finding takes it, and a micro one does not fail. The base group, not
+the current one, is the IU's subject: the current group may have dissolved, which is often the
+point of the drift. Region IU still never gates (D39). The snapshot key folds the extraction
+version, so snapshots from before this field are never read.
+
+**Measured.** No scan output changes (check-only). bench-mutations unchanged
+(`u3b-bench-mutations.txt`). This matters more after D82, which adds micro `exact-normalized`
+groups to the IU-tracked tiers.

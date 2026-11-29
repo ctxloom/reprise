@@ -576,11 +576,16 @@ pub fn run(
                 // artifact-free mode, so it reports without failing (D39).
                 // `reprise:accept-drift` on every touched member is the
                 // reviewed, source-located acceptance record (D41).
-                fails: fails(Tier::InconsistentUpdate) && !region && !touched_accepts,
+                // The finding carries its base group's prominence, and a micro group never
+                // gates (D75, D81).
+                fails: fails(Tier::InconsistentUpdate)
+                    && !region
+                    && !touched_accepts
+                    && e.prominence != crate::report::Prominence::Micro,
                 group: Group {
                     id: String::new(),
                     tier: Tier::InconsistentUpdate,
-                    prominence: crate::report::Prominence::Substantial,
+                    prominence: e.prominence,
                     fingerprint: e.fingerprint.clone(),
                     token_count: cur.map(|g| g.token_count).unwrap_or(0),
                     value: cur.map(|g| g.value).unwrap_or(0.0),

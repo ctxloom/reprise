@@ -1181,3 +1181,52 @@ fn inconsistent_update_members_carry_their_base_role() {
         iu[0].group.members
     );
 }
+
+/// D75: a micro group never gates `check` — and an inconsistent-update finding is about its
+/// underlying group, so a drifted micro group reports at micro prominence and does not fail.
+/// The family here is a near-normalized pair made micro by `micro_near_tokens`.
+#[test]
+fn inconsistent_update_on_a_micro_group_is_micro_and_does_not_fail() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let near_twin = family_member(1).replace(
+        "out.push(String::from(\"aggregate: high\"));",
+        "log_overflow(acc, cutoff);",
+    );
+    fs::write(root.join("m0.rs"), family_member(0)).unwrap();
+    fs::write(root.join("m1.rs"), &near_twin).unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "baseline"]);
+    let mut cfg = Config::default();
+    cfg.report.micro_near_tokens = 10_000;
+    let scan = reprise::scan(root, &cfg).unwrap();
+    assert!(
+        scan.groups
+            .iter()
+            .any(|g| g.tier == reprise::report::Tier::NearNormalized
+                && g.prominence == reprise::report::Prominence::Micro),
+        "fixture must form a micro near group: {:#?}",
+        scan.groups
+    );
+    let edited = family_member(0)
+        .replace("total", "running_sum")
+        .replace("90", "77");
+    fs::write(root.join("m0.rs"), edited).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &cfg, "HEAD", None).unwrap();
+    let iu: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == "inconsistent-update")
+        .collect();
+    assert_eq!(iu.len(), 1, "{:#?}", report.findings);
+    assert_eq!(iu[0].group.prominence, reprise::report::Prominence::Micro);
+    assert!(
+        !iu[0].fails,
+        "a micro group's inconsistent update must not gate"
+    );
+    assert!(!report.failed(), "{:#?}", report.findings);
+}
