@@ -2232,7 +2232,9 @@ in literal values (`litdom::LiteralDominance::literal_only`). The literal-table 
 too (`state[0]`/`[1]`/`[2]`); "require non-literal variance" alone loses it. Kept and bucketed
 literals are compared together, since `MaskedAll` equates them. Both drops are counted
 (`stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`). The cached
-`InternalRepeat` gains `period` and `dominance`, hence `EXTRACTION_VERSION` 7.
+`InternalRepeat` gains `period` and `dominance`, hence `EXTRACTION_VERSION` 10 — not 7: the
+measurement prototype of this change had already written caches at 7, 8 and 9 into both labelled
+corpora, and a scan at 7 read those entries (85 of 96 self-scan files hit).
 
 **Measured** (`out-internal-repeat/` phase-1, reproduced exactly by the landed code): 20 of 21
 labelled findings dropped, all incidental; survivor reprise g124 (24 tokens/rep, varying locals)

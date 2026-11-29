@@ -77,8 +77,10 @@ pub const GRAMMAR_VERSIONS: &[&str] = &[
 /// any loop). The IR node-set is unchanged (so `ir::kind::SCHEME_VERSION` stays put), but these
 /// historical fingerprints move, so the cache must invalidate: a one-time global cache regen.
 ///
-/// v7: the cached `InternalRepeat` carries the run's `period` and literal dominance (D73).
-pub const EXTRACTION_VERSION: u32 = 7;
+/// v10: the cached `InternalRepeat` carries the run's `period` and literal dominance (D73).
+/// Versions 7–9 are skipped: the measurement prototype of that change used them, so caches
+/// written at those versions with other `InternalRepeat` layouts exist in measured corpora.
+pub const EXTRACTION_VERSION: u32 = 10;
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
