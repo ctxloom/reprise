@@ -91,7 +91,8 @@ pub const GRAMMAR_VERSIONS: &[&str] = &[
 /// the inliner's call-site projection reads Kotlin's body block (D84).
 /// v13: Rust `&mut x` lowers with its own operator label (D86); IR locals are numbered per
 /// binding, not per name (D87).
-pub const EXTRACTION_VERSION: u32 = 13;
+/// v14: a Go `if`/`switch` initializer is lowered, scoped to its statement (D90).
+pub const EXTRACTION_VERSION: u32 = 14;
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {

@@ -24,6 +24,12 @@ The initial implementation, built in four phases against the Rev 9 spec
   source-present per D72. The Kotlin api-profile tier, which read the same callee, now forms
   signatures.
 
+- **Go `if` and `switch` initializers are lowered (D90).** `if err := f(); err != nil {…}` and
+  `switch x := f(); x {…}` dropped the initializer, so two functions that differed only in
+  what their initializers call were exact clones with divergence 0, and an `err` the
+  initializer binds read as an external name. The statement now lowers to `Block{ init; stmt }`,
+  the scope Go gives it. `EXTRACTION_VERSION` 14, `ir::kind::SCHEME_VERSION` 8.
+
 ### Precision — measured against 604 hand-labelled findings
 - **Source-present scoring for `inline-assisted` (D72).** Code the inliner splices in
   may align two members but scores nothing: a group's `token_count` is its

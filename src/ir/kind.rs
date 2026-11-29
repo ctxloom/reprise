@@ -31,7 +31,9 @@
 /// `default`-first switch converges with the semantically-identical `default`-last form; (2) a Rust
 /// open-start range `..b` now labels `b` as `@right` (the end operand), tracked by the `..`/`..=`
 /// operator position rather than "first named child" — previously `b` was mislabelled `@left`.
-pub const SCHEME_VERSION: u32 = 7;
+/// Bumped to 8 for D90: a Go `if`/`switch` initializer lowers to `Block{ init; Branch }`
+/// instead of being dropped, so every Go unit with one moves its canonical output.
+pub const SCHEME_VERSION: u32 = 8;
 
 // ---- structural ----
 pub const UNIT: &str = "Unit";

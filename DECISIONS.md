@@ -2853,3 +2853,37 @@ string a test or crate loads use real keys only, so none changed. Tests:
 `config::tests::{unknown_key_in_every_section_is_rejected_naming_it, typo_near_a_real_key_is_rejected,
 removed_keys_are_rejected, skipped_fields_are_not_keys_and_aliases_are, load_error_names_file_and_key}`
 and `tests/config_cli.rs` (exit 2 from all three subcommands).
+
+## D90 — Go `if` and `switch` initializers are lowered, scoped to the statement (2026-11-29)
+
+**Decision.** A Go `if init; cond {…}`, `switch init; tag {…}` or `switch init; v := x.(type) {…}`
+lowers to `Block{ init; Branch }`, which is the explicit scope block Go gives the initializer.
+It therefore converges with a hand-written `{ x := f(); if … }` and stays distinct from the
+unscoped `x := f(); if …`. Without an initializer the statement lowers as before. This is a Go
+quirk (`go::scope_initializer`) and is not in the shared `lower_if`: no other IR language's `if`
+or `switch` has an initializer. It needs no new kind. `ir::kind::SCHEME_VERSION` still goes 7 → 8,
+because that constant bumps on any lowering change and every Go unit with an initializer moves
+its canonical output. `EXTRACTION_VERSION` goes 13 → 14.
+
+**Why.** It was reproduced. `lower_if` read only `condition`/`consequence`/`alternative`, and
+`lower_switch` read only `value` and the cases. Two functions that differed only in their
+initializers (`req.ParseForm()` vs `os.RemoveAll(req.Root())`) were exact-normalized with
+divergence 0. Because the `err` binding was dropped too, the `err` read in the guard was an
+unbound, name-sensitive external: renaming it split two otherwise identical functions. The
+"closure carved out of the fingerprint" in crypto's `TestAllocations` is the same bug, not a
+separate one: that closure is the argument of a call inside an `if n := testing.AllocsPerRun(…,
+func() {…}); n > 0` initializer. Closures elsewhere (as call arguments) are already in the tree
+as `NativeStmt func_literal`.
+
+**Measured** (capped scans, `out-for-continue/go-if-init/`, base = release/0.8 `75a601e`): the
+604 labels are unchanged (`eval-ii.txt`), and the self-scan and ctxloom group sets are identical.
+Against the micro-exact evaluator's Go/C labels (`eval-langs-ii.txt`), no labelled group above
+incidental is lost. Its labelled false positives move: gin g18 (fp) and crypto t440 (fp) drop;
+gin g17 (fp) goes from exact-normalized to near-normalized; crypto t441 (fp) becomes an
+exact-region over the closures' genuinely shared blocks; marginal t154 grows from micro to
+substantial. Group counts, base → after: gin 403 → 401 (4 removed, 2 added); go/net/http
+701 → 739; crypto 1361 → 1379; encoding 364 → 382; cmd/go 334 → 356; go/types 101 → 105; redis
+unchanged (`cmp-ii.txt`). Most of the change is exact-region and api-profile regions re-forming
+around the now-present initializer statements. cobra was not measured, because its source is not
+on disk. `just bench-mutations` keeps every recall; one internal-repeat report (go
+`unrolled_table.go`) grows from 21 to 30 tokens/rep (`bench-ii.txt` vs `bench-base.txt`).

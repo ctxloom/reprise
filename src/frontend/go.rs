@@ -55,7 +55,7 @@ pub(crate) const MAP: &[(&str, super::Lowering)] = &[
     ("block", L::Block),
     // Language-local lowerings — a shared node-set, a per-language shape — ride in the table as `Std`.
     ("for_statement", L::Std(lower_for_stmt)),
-    ("if_statement", L::If(ElseShape::Direct)),
+    ("if_statement", L::Std(lower_if_go)),
     ("expression_switch_statement", L::Std(lower_switch)),
     ("type_switch_statement", L::Std(lower_switch)),
     ("return_statement", L::Std(lower_return_go)),
@@ -407,7 +407,46 @@ fn lower_switch(
         arms.push(make_arm(guard, body, span));
     }
     arms.extend(default_arm);
-    make_branch(arms, field, span)
+    let branch = make_branch(arms, None, span);
+    scope_initializer(fe, node, branch, field, span, src, log)
+}
+
+/// `if init; cond {…}` → the shared [`super::lower_if`] `Branch`, scoped with its initializer.
+fn lower_if_go(
+    fe: &dyn Frontend,
+    node: Node,
+    field: Option<&str>,
+    span: (u32, u32),
+    src: &str,
+    log: &mut TransformLog,
+) -> NormNode {
+    let branch = super::lower_if(fe, node, None, span, ElseShape::Direct, src, log);
+    scope_initializer(fe, node, branch, field, span, src, log)
+}
+
+/// An `if`/`switch` with an `initializer` (`if err := f(); err != nil {…}`) → `Block{ init;
+/// stmt }`, the explicit scope block Go gives it: the initializer runs first and its bindings
+/// end with the statement (D90). Without one, `stmt` itself, carrying `field`. Go is the only
+/// IR language whose `if`/`switch` has an initializer, so this stays a Go quirk.
+fn scope_initializer(
+    fe: &dyn Frontend,
+    node: Node,
+    mut stmt: NormNode,
+    field: Option<&str>,
+    span: (u32, u32),
+    src: &str,
+    log: &mut TransformLog,
+) -> NormNode {
+    match node
+        .child_by_field_name("initializer")
+        .and_then(|i| fe.lower_node(i, None, src, log))
+    {
+        Some(init) => NormNode::new(kind::BLOCK, field, span, vec![init, stmt]),
+        None => {
+            stmt.field = field.map(Into::into);
+            stmt
+        }
+    }
 }
 
 /// A Go `case` value list → the arm guard. With a switch subject, each value `v` becomes
