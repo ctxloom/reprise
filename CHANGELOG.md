@@ -11,6 +11,18 @@ deviation from the spec is in [`DECISIONS.md`](DECISIONS.md).
 The initial implementation, built in four phases against the Rev 9 spec
 (`docs/PLAN.md`). Not yet published to crates.io (license pending — DECISIONS.md D33).
 
+### Memory
+- **A scan in a cgroup smaller than its peak completes instead of being OOM-killed (D92).** The
+  memory gate reads RSS again after inline and before the near-tier join, not only at the end of
+  extraction, which saw 38% of redis's peak. A late trip spills every tree there. Once over
+  budget, freed pages go back to the OS (`tikv-jemalloc-ctl`), so a spill lowers the RSS a cgroup
+  kills on. Inline expands and finishes each unit in one pass, so the corpus never holds every
+  spliced tree at once. A 512 MiB-capped redis scan completes at a 375 MB peak; it was
+  OOM-killed before, under `auto` and under `always`. Output is unchanged.
+  `stats.memory_gate_rss_bytes` is replaced by `stats.memory_gate_reads`: one
+  `{boundary, rss_bytes, tripped}` per reading, where `boundary` is `extraction`,
+  `post-inline` or `pre-join`.
+
 ### Normalizers
 - **One normalizer per language, not a setting (D84).** `[normalize] normalizer` and the
   `historical` normalizer for Rust, Python and Go are gone: Rust, Python, Go and C always lower
@@ -171,7 +183,7 @@ The initial implementation, built in four phases against the Rev 9 spec
   Linux-kernel scale. Under-prediction leaves the gate shut when it must open, which in
   a memory-capped CI container is an OOM kill (D70).
 - Removed: `memory_estimated_bytes` from scan stats, and the five calibration constants
-  behind the model. `memory_peak_bytes` and `memory_gate_rss_bytes` remain.
+  behind the model. `memory_peak_bytes` and the gate's own readings (`memory_gate_reads`, D92) remain.
 - The gate decision is no longer reproducible per (corpus, config, budget): a scan near
   the trip point may spill on one run and not the next. Output is unaffected — verified
   byte-identical before/after on eight corpora and resident-vs-spilled on four. Pin

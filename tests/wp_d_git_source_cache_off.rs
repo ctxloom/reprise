@@ -80,7 +80,9 @@ fn strip_volatile(report: &mut reprise::ScanReport) {
     report.stats.cache_hits = 0;
     report.stats.cache_misses = 0;
     report.stats.memory_peak_bytes = 0;
-    report.stats.memory_gate_rss_bytes = 0;
+    for read in &mut report.stats.memory_gate_reads {
+        read.rss_bytes = 0;
+    }
     report.stats.memory_extract_peak_bytes = 0;
     // WP-D: the memo's hit/miss split depends on which rayon worker touches a
     // given file first — order-dependent under parallel `expand_unit`, so it

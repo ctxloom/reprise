@@ -257,11 +257,11 @@ pub struct Stats {
     /// actually landed, against the budget the gate was working to. 0 on platforms
     /// that do not expose it.
     pub memory_peak_bytes: u64,
-    /// MEASURED resident bytes AT THE GATE DECISION — every tree exists and
-    /// nothing has spilled, so this is the reading the gate acted on. (It is NOT
-    /// extraction's peak: the digests are built after this point and cost GiB —
-    /// conflating the two produced a wrong conclusion once already.)
-    pub memory_gate_rss_bytes: u64,
+    /// Every reading the memory gate took, in scan order: the extraction boundary,
+    /// then post-inline and pre-join (D92), each with the RSS it saw and whether the
+    /// gate was over budget after it. The extraction reading precedes the digests
+    /// and is NOT extraction's peak (`memory_extract_peak_bytes` is).
+    pub memory_gate_reads: Vec<crate::memory::GateRead>,
     /// MEASURED high-water (`VmHWM`) at the END of extraction — after the digests,
     /// which the gate-decision reading above precedes. This is extraction's true
     /// peak, and with `memory_peak_bytes` it decides the only question that

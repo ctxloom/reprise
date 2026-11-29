@@ -355,9 +355,9 @@ fn extract_corpus(
     raw_tree_files.shrink_to_fit();
     unit_file_idx.shrink_to_fit();
 
-    // ---- Gate 2 (memory architecture P2): ONE decision, at this phase
-    // boundary, from exact post-extraction counts. Under the gate the fused
-    // digests are NOT computed — every downstream consumer walks the resident
+    // ---- Gate 2 (memory architecture P2): the extraction-boundary reading
+    // (`scan()` reads again after inline and before the near-tier join, D92).
+    // Under the gate the fused digests are NOT computed — every downstream consumer walks the resident
     // trees exactly as it did before the drop-trees work (zero new work, zero
     // new residency: the common case pays nothing). Over the gate, one
     // parallel pass computes every plain unit's digest while the trees are
@@ -366,7 +366,7 @@ fn extract_corpus(
     // The extraction boundary: every tree exists and nothing has spilled yet, so
     // the reading the gate takes here is of exactly the residency it is deciding
     // about.
-    stats.memory_gate_rss_bytes = memory::current_rss_bytes().unwrap_or(0);
+    let gate_rss = memory::current_rss_bytes().unwrap_or(0);
     let mut gate = memory::decide(config);
     if let Some(spill) = sink.as_mut() {
         // Step 2b, E4/E5 (pre-resolved): the `Some` path's gate means "did
@@ -393,6 +393,12 @@ fn extract_corpus(
             Vec::new()
         };
     }
+
+    stats.memory_gate_reads.push(memory::GateRead {
+        boundary: memory::GateBoundary::Extraction,
+        rss_bytes: gate_rss,
+        tripped: gate.over,
+    });
 
     // END of extraction — AFTER the digests. The gate-decision reading above is
     // taken before they exist, and they cost GiB: reading extraction's peak there
@@ -451,6 +457,131 @@ impl Drop for PackDirCleanup {
     }
 }
 
+/// The inline stage's per-unit outcomes, index-aligned with `units[..plain_count]`.
+///
+/// Expand and finish run in ONE parallel map: each spliced tree lives only from its
+/// own `expand_unit` to its own `finish_variant`, never in a corpus-wide
+/// `Vec<Expansion>`. Collected that way, every spliced tree was resident at once —
+/// measured +200 MB at redis, the largest single step after the gate's
+/// extraction-boundary reading (D92). The order-preserving `collect` keeps the
+/// outcomes index-aligned, so the result is the two-phase result exactly (pinned by
+/// `fused_inline_tests`).
+#[allow(clippy::too_many_arguments)]
+fn inline_outcomes(
+    plain_count: usize,
+    call_sites: &[inline::UnitCallSites],
+    units: &[Unit],
+    table: &inline::DefTable,
+    memo: &rawmemo::RawTreeMemo<'_>,
+    packs: Option<&ScanPacks>,
+    config: &Config,
+    li: &std::sync::Arc<crate::intern::LabelInterner>,
+) -> anyhow::Result<Vec<VariantOutcome>> {
+    (0..plain_count)
+        .into_par_iter()
+        .map(|i| {
+            let exp = inline::expand_unit(i, call_sites, units, table, config, li, memo);
+            variant_outcome(i, exp, units, packs, config, li)
+        })
+        .collect()
+}
+
+/// Per-unit result of the inline tail: `finish_variant` is a full
+/// re-normalization + merkle, independent per index (reads only `units[i]` and
+/// this unit's own expansion, writes nothing shared), so it maps in parallel. The
+/// stats fields are summed in a sequential fold over the order-preserving
+/// `collect()` — identical to the serial form.
+#[derive(Debug)]
+struct VariantOutcome {
+    ambiguity_skips: u32,
+    calls_inlined: u32,
+    /// The aggregate expansion budget refused this unit (NOT a benign
+    /// thin-delegation/no-resolvable-call skip) — counted separately so the
+    /// backstop can never fire silently.
+    budget_skipped: bool,
+    /// The variant unit plus (over the gate only) its fused digest — the variant
+    /// analog of the gate-trip digest moment, computed while this fresh tree is
+    /// still resident.
+    variant: Option<(Unit, Option<digest::UnitDigest>)>,
+}
+
+/// Turn unit `i`'s expansion into its [`VariantOutcome`], consuming the spliced
+/// tree. A variant spill failure (spill moment 2, P3) is an `Err`, so it aborts
+/// the scan cleanly through rayon's `Result` collect rather than panicking.
+fn variant_outcome(
+    i: usize,
+    exp: inline::Expansion,
+    units: &[Unit],
+    packs: Option<&ScanPacks>,
+    config: &Config,
+    li: &std::sync::Arc<crate::intern::LabelInterner>,
+) -> anyhow::Result<VariantOutcome> {
+    let ambiguity_skips = exp.ambiguity_skips;
+    let budget_skipped = exp.budget_skipped;
+    if exp.calls_inlined == 0 {
+        return Ok(VariantOutcome {
+            ambiguity_skips,
+            calls_inlined: 0,
+            budget_skipped,
+            variant: None,
+        });
+    }
+    // calls_inlined > 0 (checked above) guarantees expand_unit produced
+    // a spliced tree (see inline::any_resolvable_call / Expansion::tree).
+    let tree = exp
+        .tree
+        .expect("calls_inlined > 0 implies expand_unit produced a tree");
+    let Some(mut variant) = unit::finish_variant(i, &units[i], tree, config, li) else {
+        // inlining changed nothing post-normalization
+        return Ok(VariantOutcome {
+            ambiguity_skips,
+            calls_inlined: 0,
+            budget_skipped: false,
+            variant: None,
+        });
+    };
+    let expanded_fps: Vec<u128> = exp
+        .expanded_units
+        .iter()
+        .map(|&u| units[u].fingerprint)
+        .collect();
+    if expanded_fps.contains(&variant.fingerprint) {
+        // D3: a pure wrapper's variant IS its callee
+        return Ok(VariantOutcome {
+            ambiguity_skips,
+            calls_inlined: 0,
+            budget_skipped: false,
+            variant: None,
+        });
+    }
+    let tag = variant.variant.as_mut().expect("finish_variant tags");
+    tag.chain = exp.chain;
+    tag.expanded_fps = expanded_fps;
+    tag.scc = exp.scc;
+    // Over the gate only: fuse the digest while this fresh tree is
+    // resident, then spill it (spill moment 2, P3 — the pack doesn't
+    // care where a tree came from: plain and variant, one mechanism).
+    // Under the gate: no digest, no spill — zero new work (P2).
+    let vd = packs
+        .is_some()
+        .then(|| digest::compute(variant.tree.expect_resident(), variant.lang, false, li));
+    if let Some(p) = packs
+        && let unit::TreeSlot::Resident(t) = &variant.tree
+    {
+        let key = p
+            .trees
+            .store(t)
+            .map_err(|e| anyhow::anyhow!("spilling an inline variant's tree: {e}"))?;
+        variant.tree = unit::TreeSlot::Spilled(key);
+    }
+    Ok(VariantOutcome {
+        ambiguity_skips,
+        calls_inlined: exp.calls_inlined,
+        budget_skipped: false,
+        variant: Some((variant, vd)),
+    })
+}
+
 /// Step 2b's per-wave spill controller (session `woozy-uncut-comic`,
 /// `streaming-extraction.plan.md`) — owned by [`corpus_units_streaming`],
 /// threaded through [`extract_corpus`] as `sink: Some(&mut ScanSpill)`.
@@ -507,7 +638,9 @@ impl ScanSpill {
     ) -> anyhow::Result<()> {
         if self.spilling {
             // Already engaged: stream just this wave.
-            self.spill_range(wave_start, units.len(), units, digests, li)
+            self.spill_range(wave_start, units.len(), units, digests, li)?;
+            memory::release_freed();
+            Ok(())
         } else if self.should_engage() {
             // The flip: lazily create the pack, then RETROACTIVELY spill
             // every unit accumulated so far (0..end, not wave_start..end —
@@ -515,11 +648,50 @@ impl ScanSpill {
             self.create_pack_lazily(li)?;
             self.spill_range(0, units.len(), units, digests, li)?;
             self.spilling = true;
+            // What the spill freed must leave RSS, or it bounded nothing (D92).
+            memory::release_freed();
             Ok(())
         } else {
             // Stay resident, no digests — today's under-gate path.
             Ok(())
         }
+    }
+
+    /// Re-read the gate at a later phase boundary (D92) and record the reading in
+    /// `stats.memory_gate_reads`. If the gate is still under budget but this
+    /// reading trips it, engage the spill exactly as the per-wave flip does —
+    /// create the pack, then compute-and-spill every unit's digest and tree, plain
+    /// and variant (`spill_range` over `0..units.len()`; `digests` is empty under
+    /// the gate, so it comes back index-aligned) — and set `gate.over`. Already
+    /// over: the reading is recorded and nothing else happens.
+    ///
+    /// The extraction boundary alone cannot bound the peak: it sees 38% of it at
+    /// redis and 52% at fs, and a scan it waves through is then OOM-killed in a
+    /// phase nothing reads.
+    fn reread(
+        &mut self,
+        boundary: memory::GateBoundary,
+        gate: &mut memory::GateDecision,
+        units: &mut [Unit],
+        digests: &mut Vec<digest::UnitDigest>,
+        li: &std::sync::Arc<crate::intern::LabelInterner>,
+        stats: &mut report::Stats,
+    ) -> anyhow::Result<()> {
+        let rss_bytes = memory::current_rss_bytes().unwrap_or(0);
+        if !gate.over && self.should_engage() {
+            debug_assert!(digests.is_empty(), "digests exist only over the gate");
+            self.create_pack_lazily(li)?;
+            self.spill_range(0, units.len(), units, digests, li)?;
+            self.spilling = true;
+            gate.over = true;
+            memory::release_freed();
+        }
+        stats.memory_gate_reads.push(memory::GateRead {
+            boundary,
+            rss_bytes,
+            tripped: gate.over,
+        });
+        Ok(())
     }
 
     /// `force = always` engages unconditionally (from the very first
@@ -638,18 +810,10 @@ impl ScanSpill {
 /// lifetime `scan_source` used to build inline, now built here instead.
 struct StreamingExtraction {
     corpus: CorpusUnits,
-    packs: Option<ScanPacks>,
-    /// Fed straight into `scan_source`'s own `PackDirCleanup` — unchanged,
-    /// still `scan_source`'s job: the cleanup guard stays where it always
-    /// was so the rest of `scan_source` (inline variant spilling, near-tier,
-    /// sequence tier) keeps the SAME "drop on every exit" coverage it has
-    /// today.
-    pack_dir_owned: Option<std::path::PathBuf>,
-    /// Plain units spilled DURING extraction (Step 2b: per-wave, via
-    /// [`ScanSpill`] — spill moment 1, P3) — `scan_source` seeds its own
-    /// `spilled_trees` counter with this and keeps adding variants (spill
-    /// moment 2) exactly as today.
-    spilled_trees: usize,
+    /// The spill controller itself, kept live: `scan_source` re-reads the gate
+    /// through it at later boundaries ([`ScanSpill::reread`], D92). Its `packs`,
+    /// `pack_dir_owned` and `spilled_trees` are whatever extraction left.
+    spill: ScanSpill,
 }
 
 /// Streaming (wave-based) extraction, Step 2b (session `woozy-uncut-comic`,
@@ -675,12 +839,7 @@ fn corpus_units_streaming(
 ) -> anyhow::Result<StreamingExtraction> {
     let mut spill = ScanSpill::new(source, config);
     let corpus = extract_corpus(source, config, Some(&mut spill))?;
-    Ok(StreamingExtraction {
-        corpus,
-        packs: spill.packs,
-        pack_dir_owned: spill.pack_dir_owned,
-        spilled_trees: spill.spilled_trees,
-    })
+    Ok(StreamingExtraction { corpus, spill })
 }
 
 /// Full-repo scan (spec §2 `reprise scan`) over the live checkout.
@@ -711,10 +870,9 @@ pub fn scan_source(
                 mut stats,
                 label_interner,
             },
-        packs,
-        pack_dir_owned,
-        mut spilled_trees,
+        mut spill,
     } = corpus_units_streaming(source, config)?;
+    let mut gate = gate;
     let plain_count = units.len();
 
     let mut phase_started = started;
@@ -726,6 +884,9 @@ pub fn scan_source(
     };
 
     phase("extract", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // Step 2a (session `woozy-uncut-comic`): pack creation + the post-
     // extraction spill pass now live in `corpus_units_streaming` (scan-
@@ -740,8 +901,8 @@ pub fn scan_source(
     // for the owned default dir; an explicit `[memory] pack_dir` override or the
     // temp fallback joins in-memory. `None` ⇒ owner_parts = 1, byte-identical to
     // the pre-spill path.
-    let join_spill_dir = pack_dir_owned.clone();
-    let _pack_dir_cleanup = PackDirCleanup(pack_dir_owned);
+    let mut join_spill_dir = spill.pack_dir_owned.clone();
+    let _pack_dir_cleanup = PackDirCleanup(spill.pack_dir_owned.take());
 
     // ---- P5: best-effort inliner (spec §5.4) — variants appended, tagged ----
     if config.inline.enabled {
@@ -774,121 +935,16 @@ pub fn scan_source(
         );
         let table = inline::DefTable::build(&units, &call_sites, config, &label_interner);
         stats.scc_units = table.scc_unit_count();
-        let expansions: Vec<inline::Expansion> = (0..plain_count)
-            .into_par_iter()
-            .map(|i| {
-                inline::expand_unit(
-                    i,
-                    &call_sites,
-                    &units,
-                    &table,
-                    config,
-                    &label_interner,
-                    &memo,
-                )
-            })
-            .collect();
-
-        /// Per-unit result of the tail below: `finish_variant` is a full
-        /// re-normalization + merkle, independent per index (reads only
-        /// `units[i]` and this unit's own `exp`, writes nothing shared), so
-        /// it maps in parallel like `FileOutcome` above. The stats fields are
-        /// summed in the sequential fold that follows, over the
-        /// order-preserving `collect()` — identical to the serial form.
-        struct VariantOutcome {
-            ambiguity_skips: u32,
-            calls_inlined: u32,
-            /// The aggregate expansion budget refused this unit (NOT a benign
-            /// thin-delegation/no-resolvable-call skip) — counted separately so the
-            /// backstop can never fire silently.
-            budget_skipped: bool,
-            /// The variant unit plus (over the gate only) its fused digest —
-            /// the variant analog of the gate-trip digest moment, computed while
-            /// this fresh tree is still resident.
-            variant: Option<(Unit, Option<digest::UnitDigest>)>,
-        }
-        // Each closure below returns `anyhow::Result<VariantOutcome>` — a variant
-        // spill failure (spill moment 2, P3) must abort the scan cleanly, not
-        // panic, so it's threaded through as a `Result` and short-circuited by
-        // `collect::<anyhow::Result<Vec<_>>>()` (rayon's `Result`
-        // `FromParallelIterator`), same as the sequential spill above.
-        let outcomes: Vec<VariantOutcome> = expansions
-            .into_par_iter()
-            .enumerate()
-            .map(|(i, exp)| -> anyhow::Result<VariantOutcome> {
-                let ambiguity_skips = exp.ambiguity_skips;
-                let budget_skipped = exp.budget_skipped;
-                if exp.calls_inlined == 0 {
-                    return Ok(VariantOutcome {
-                        ambiguity_skips,
-                        calls_inlined: 0,
-                        budget_skipped,
-                        variant: None,
-                    });
-                }
-                // calls_inlined > 0 (checked above) guarantees expand_unit produced
-                // a spliced tree (see inline::any_resolvable_call / Expansion::tree).
-                let tree = exp
-                    .tree
-                    .expect("calls_inlined > 0 implies expand_unit produced a tree");
-                let Some(mut variant) =
-                    unit::finish_variant(i, &units[i], tree, config, &label_interner)
-                else {
-                    // inlining changed nothing post-normalization
-                    return Ok(VariantOutcome {
-                        ambiguity_skips,
-                        calls_inlined: 0,
-                        budget_skipped: false,
-                        variant: None,
-                    });
-                };
-                let expanded_fps: Vec<u128> = exp
-                    .expanded_units
-                    .iter()
-                    .map(|&u| units[u].fingerprint)
-                    .collect();
-                if expanded_fps.contains(&variant.fingerprint) {
-                    // D3: a pure wrapper's variant IS its callee
-                    return Ok(VariantOutcome {
-                        ambiguity_skips,
-                        calls_inlined: 0,
-                        budget_skipped: false,
-                        variant: None,
-                    });
-                }
-                let tag = variant.variant.as_mut().expect("finish_variant tags");
-                tag.chain = exp.chain;
-                tag.expanded_fps = expanded_fps;
-                tag.scc = exp.scc;
-                // Over the gate only: fuse the digest while this fresh tree is
-                // resident, then spill it (spill moment 2, P3 — the pack doesn't
-                // care where a tree came from: plain and variant, one mechanism).
-                // Under the gate: no digest, no spill — zero new work (P2).
-                let vd = packs.is_some().then(|| {
-                    digest::compute(
-                        variant.tree.expect_resident(),
-                        variant.lang,
-                        false,
-                        &label_interner,
-                    )
-                });
-                if let Some(p) = &packs
-                    && let unit::TreeSlot::Resident(t) = &variant.tree
-                {
-                    let key = p
-                        .trees
-                        .store(t)
-                        .map_err(|e| anyhow::anyhow!("spilling an inline variant's tree: {e}"))?;
-                    variant.tree = unit::TreeSlot::Spilled(key);
-                }
-                Ok(VariantOutcome {
-                    ambiguity_skips,
-                    calls_inlined: exp.calls_inlined,
-                    budget_skipped: false,
-                    variant: Some((variant, vd)),
-                })
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let outcomes = inline_outcomes(
+            plain_count,
+            &call_sites,
+            &units,
+            &table,
+            &memo,
+            spill.packs.as_ref(),
+            config,
+            &label_interner,
+        )?;
         let mut variants: Vec<Unit> = Vec::new();
         let mut variant_digests: Vec<digest::UnitDigest> = Vec::new();
         for outcome in outcomes {
@@ -903,8 +959,8 @@ pub fn scan_source(
             }
         }
         stats.inline_variants = variants.len(); // ≤1 per unit: the §12 cap
-        if packs.is_some() {
-            spilled_trees += variants.len(); // every variant spilled at creation
+        if spill.packs.is_some() {
+            spill.spilled_trees += variants.len(); // every variant spilled at creation
         }
         units.extend(variants);
         digests.extend(variant_digests);
@@ -931,6 +987,20 @@ pub fn scan_source(
     // WP-D: no `raw_trees` to drop — the memo (scoped to the `if config.inline
     // .enabled` block above) already went out of scope with it.
     phase("inline", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
+    // D92: re-read the gate now that the variants exist. A trip here spills every
+    // tree, plain and variant, exactly as the per-wave flip would have, so the
+    // exact and near tiers run the over-gate path.
+    spill.reread(
+        memory::GateBoundary::PostInline,
+        &mut gate,
+        &mut units,
+        &mut digests,
+        &label_interner,
+        &mut stats,
+    )?;
 
     // ---- exact tier (P7 bucketing; plain) + inline-assisted exact matches ----
     let digests_opt = gate.over.then_some(digests.as_slice());
@@ -961,6 +1031,32 @@ pub fn scan_source(
     }
 
     phase("exact", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
+    // D92: the last reading before the near tier's landmark index and join.
+    spill.reread(
+        memory::GateBoundary::PreJoin,
+        &mut gate,
+        &mut units,
+        &mut digests,
+        &label_interner,
+        &mut stats,
+    )?;
+    // A pack created by either re-read lives in the scan root's pack dir like one
+    // created during extraction: removed on every exit, and the near-tier join may
+    // spill its output beside it.
+    let _late_pack_dir_cleanup = PackDirCleanup(spill.pack_dir_owned.clone());
+    if join_spill_dir.is_none() {
+        join_spill_dir = spill.pack_dir_owned.take();
+    }
+    let ScanSpill {
+        packs,
+        spilled_trees,
+        ..
+    } = spill;
+    // Over the gate, near and api read the digests either re-read computed.
+    let digests_opt = gate.over.then_some(digests.as_slice());
 
     // ---- near-miss tier (retrieval → histogram → AU; plain + variants) ----
     let near = matchtree::find_near_groups(
@@ -974,6 +1070,9 @@ pub fn scan_source(
         join_spill_dir.as_deref(),
     );
     phase("near", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // Pairs co-grouped by a tree tier — sequence regions between them are
     // echoes. (Inline-assisted groups do NOT suppress regions: an exact plain
@@ -1146,6 +1245,9 @@ pub fn scan_source(
         }
     }
     phase("sequence", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // ---- api-profile tier (spec §5.7): own section, never fails CI ----
     let mut api_groups = api::find_api_groups(
@@ -1157,6 +1259,9 @@ pub fn scan_source(
         &label_interner,
     );
     phase("api", &mut stats, Instant::now());
+    if gate.over {
+        memory::release_freed(); // D92: only over budget
+    }
 
     // ---- assemble, apply test policy, rank ----
     let mut main: Vec<Group> = Vec::new();
@@ -1746,5 +1851,136 @@ def nested(x):
         let shapes = inline::Shapes::for_lang(lang::Lang::Kotlin);
         let body_child_count = shapes.unit_body(tree).map(|b| b.children.len() as u32);
         assert_eq!(body_child_count, Some(2), "the body block's two statements");
+    }
+}
+
+#[cfg(test)]
+mod fused_inline_tests {
+    use super::*;
+
+    /// The fused inline stage must equal the two-phase form it replaced — expand
+    /// EVERY unit into a corpus-wide `Vec<Expansion>`, then finish each — outcome for
+    /// outcome, on real code with real inlining. The fusion changes only how long a
+    /// spliced tree lives (D92); if it changed what a unit inlines, or the order the
+    /// outcomes come back in, this fails. The corpus is reprise's own `src/`: the
+    /// `benches/wild` fixtures inline nothing (`inline_variants=0` in their snapshot).
+    #[test]
+    fn fused_inline_equals_expand_all_then_finish() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut config = Config::default();
+        config.cache.mode = config::CacheMode::Off;
+        let source = source::FsSource::new(&root);
+        let c = corpus_units_from(&source, &config).expect("wild corpus");
+        let li = &c.label_interner;
+        let memo = rawmemo::RawTreeMemo::new(
+            &c.raw_tree_files,
+            &c.unit_file_idx,
+            &source,
+            &c.source_digests,
+            root.clone(),
+            &config,
+            std::sync::Arc::clone(li),
+            None,
+        );
+        let table = inline::DefTable::build(&c.units, &c.call_sites, &config, li);
+        let n = c.units.len();
+
+        let fused = inline_outcomes(n, &c.call_sites, &c.units, &table, &memo, None, &config, li)
+            .expect("fused inline");
+
+        let expansions: Vec<inline::Expansion> = (0..n)
+            .map(|i| inline::expand_unit(i, &c.call_sites, &c.units, &table, &config, li, &memo))
+            .collect();
+        let two_phase: Vec<VariantOutcome> = expansions
+            .into_iter()
+            .enumerate()
+            .map(|(i, exp)| variant_outcome(i, exp, &c.units, None, &config, li))
+            .collect::<anyhow::Result<_>>()
+            .expect("two-phase inline");
+
+        assert!(
+            fused.iter().any(|o| o.variant.is_some()),
+            "the fixture must actually produce inline variants, or this proves nothing"
+        );
+        assert_eq!(
+            format!("{fused:?}"),
+            format!("{two_phase:?}"),
+            "fusing expand and finish changed the inline outcomes"
+        );
+    }
+}
+
+#[cfg(test)]
+mod gate_reread_tests {
+    use super::*;
+
+    /// D92: a gate still under budget at the extraction boundary must be able to
+    /// trip LATER and then actually spill — every tree, plain and variant, with
+    /// digests index-aligned — so the tiers after it run the over-gate path. A
+    /// reading that tripped and changed nothing would be the blind spot this fixes,
+    /// relabelled.
+    #[test]
+    fn a_late_reread_that_trips_spills_every_tree_with_aligned_digests() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/wild");
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.cache.mode = config::CacheMode::Off;
+        config.memory.force_gate = config::ForceGate::Never;
+        config.memory.pack_dir = Some(tmp.path().to_path_buf());
+        let source = source::FsSource::new(&root);
+        let mut c = corpus_units_from(&source, &config).expect("wild corpus");
+        assert!(!c.gate.over && c.digests.is_empty());
+
+        // Now a budget this process is far over, read through the real rule.
+        config.memory.force_gate = config::ForceGate::Auto;
+        config.memory.budget_bytes = Some(1);
+        let mut spill = ScanSpill::new(&source, &config);
+        let mut gate = c.gate;
+        let mut stats = report::Stats::default();
+        spill
+            .reread(
+                memory::GateBoundary::PostInline,
+                &mut gate,
+                &mut c.units,
+                &mut c.digests,
+                &c.label_interner,
+                &mut stats,
+            )
+            .expect("reread");
+
+        assert!(gate.over, "the reading tripped but the gate did not flip");
+        assert_eq!(
+            c.digests.len(),
+            c.units.len(),
+            "digests must be index-aligned"
+        );
+        assert!(
+            c.units.iter().all(|u| u.tree.resident().is_none()),
+            "a tripped re-read must spill every tree"
+        );
+        assert_eq!(spill.spilled_trees, c.units.len());
+        assert_eq!(
+            stats.memory_gate_reads,
+            vec![memory::GateRead {
+                boundary: memory::GateBoundary::PostInline,
+                rss_bytes: stats.memory_gate_reads[0].rss_bytes,
+                tripped: true,
+            }]
+        );
+        assert!(stats.memory_gate_reads[0].rss_bytes > 0);
+
+        // Already over: a second reading is recorded and spills nothing more.
+        spill
+            .reread(
+                memory::GateBoundary::PreJoin,
+                &mut gate,
+                &mut c.units,
+                &mut c.digests,
+                &c.label_interner,
+                &mut stats,
+            )
+            .expect("second reread");
+        assert_eq!(spill.spilled_trees, c.units.len());
+        assert_eq!(stats.memory_gate_reads.len(), 2);
     }
 }

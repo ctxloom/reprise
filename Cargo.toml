@@ -89,6 +89,10 @@ xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 # macOS memory figure is not comparable to a jemalloc target's.
 [target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]
 tikv-jemallocator = "0.7"
+# `memory::release_freed` (D92): purges jemalloc's dirty pages once the memory gate is
+# over budget, so the bytes a spill frees leave RSS — what a cgroup OOM-kills on — instead
+# of sitting out jemalloc's 10 s decay. Same target gate as the allocator it controls.
+tikv-jemalloc-ctl = "0.7"
 
 # Opt-in instrumentation, OFF by default and never in a shipped build. Compiles the
 # node-hash op counter in `src/fingerprint.rs` (`fingerprint::ops`) into a release
