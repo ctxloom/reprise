@@ -64,6 +64,10 @@ tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 
+# build.rs hashes the extraction sources (D91) with the same hasher the crate uses.
+[build-dependencies]
+xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
+
 # The global allocator. INVARIANT: jemalloc wherever it builds AND has been measured;
 # Windows and macOS use the system allocator. See src/main.rs for the full reasoning.
 # ONE allocator everywhere it builds, so dev/CI and the shipped binary share a memory
