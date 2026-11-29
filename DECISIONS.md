@@ -2698,3 +2698,20 @@ batch's `out-cherenkov/`, `2026-11-28-reprise-metrics.md`):
 **Limits.** The agreement is per mutant on one file (14 mutants). The other ten are compared with
 D55's and D62's written survivor lists, which are from older code. cargo-mutants' verdicts on the
 84 unsupported mutants at this commit are unknown outside `cohesion.rs`.
+
+## D86 — A Rust mutable borrow is its own operator (2026-11-29)
+
+**Decision.** `&mut x` lowers to `Unop{&mut, x}` and `&x` to `Unop{&, x}`
+(`src/frontend/rust.rs::lower_reference`), so a shared-vs-mutable borrow costs one hole. Every other
+`mut` (`let mut`, `mut` patterns and parameters, `&mut self`) is still dropped by the `MAP`'s
+`mutable_specifier` → `Drop`: those mark a binding, which the canonical form does not carry, while a
+borrow expression's `mut` is part of the operator and selects different code (`get` vs `get_mut`,
+`&T` vs `&mut T` trait dispatch). Inside a macro's token tree `mut` is a keyword and stays out (D80).
+`EXTRACTION_VERSION` 13.
+
+**Measured** (scans of the D-dogfood trees, `out-binding-locals/eval-u1.txt`,
+`diff-u1-{self,ctxloom}.txt`): no labelled group of the 604 changes, at any strength. The reprise
+self-scan is byte-identical in groups; on ctxloom four unlabelled micro `exact-region` groups move
+(one dropped: a `for … in &request.files` region matched against `for … in &mut record.files`; three
+lose 1–2 tokens of value). `just bench-mutations` unchanged. `tests/au.rs`
+`rust_shared_vs_mutable_borrow_is_a_counted_hole` is un-ignored and green.

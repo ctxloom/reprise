@@ -176,14 +176,10 @@ fn rust_opposite_comparison_is_a_counted_hole() {
     );
 }
 
-/// IGNORED — not a local defect but a standing design choice that needs a ruling: the Rust
-/// frontend drops `mut` everywhere by design (`mutable_specifier` → `Drop`, "carries no
-/// similarity signal"; `lower_reference` "the `mut` specifier is ignored"), so `&x` and
-/// `&mut x` lower to the same `Unop{&, x}` and the trees are identical before AU runs. Two
-/// otherwise-identical bodies that both compile behave alike up to trait dispatch on `&T` vs
-/// `&mut T` (the `get`/`get_mut` duplication is the usual case). Un-ignore once that is decided.
+/// A shared and a mutable borrow are different operators (D86): `&x` lowers to `Unop{&, x}` and
+/// `&mut x` to `Unop{&mut, x}`, so the difference costs one hole. (The `get`/`get_mut`
+/// duplication is the usual real case: same body, different borrow.)
 #[test]
-#[ignore = "design ruling needed: Rust lowering drops `mut` by design (rust.rs MAP/lower_reference)"]
 fn rust_shared_vs_mutable_borrow_is_a_counted_hole() {
     assert_diverges(
         Lang::Rust,

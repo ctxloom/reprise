@@ -554,8 +554,10 @@ fn literal_pattern_value(pat: Node) -> Option<Node> {
     .then_some(inner)
 }
 
-/// `&x` / `&mut x` → `Unop{ &, x }` (the `mut` specifier is ignored — borrows are kept
-/// as a distinct construct, matching the historical `reference_expression` node).
+/// `&x` → `Unop{ &, x }`, `&mut x` → `Unop{ &mut, x }`. A shared and a mutable borrow are
+/// different operators: the `mut` is the borrow's operator label here, so `&x` vs `&mut x`
+/// costs one hole (D86). Everywhere else (`let mut`, `mut` patterns and parameters) the
+/// `mutable_specifier` is dropped by [`MAP`].
 fn lower_reference(
     fe: &Rust,
     node: Node,
@@ -564,7 +566,16 @@ fn lower_reference(
     src: &str,
     log: &mut TransformLog,
 ) -> NormNode {
-    let op = NormNode::new("&", Some("op"), span, Vec::new());
+    let mut cursor = node.walk();
+    let mutable = node
+        .children(&mut cursor)
+        .any(|c| c.kind() == "mutable_specifier");
+    let op = NormNode::new(
+        if mutable { "&mut" } else { "&" },
+        Some("op"),
+        span,
+        Vec::new(),
+    );
     let operand = node
         .child_by_field_name("value")
         .and_then(|n| fe.lower_node(n, Some("operand"), src, log));
@@ -880,6 +891,19 @@ mod tests {
             abs("fn f(a: i32) { let mut x = a; x += a; }"),
             abs("fn g(a: i32) { let mut x = a; x = x + a; }")
         );
+    }
+
+    #[test]
+    fn mutable_borrow_is_its_own_operator() {
+        // `&mut x` keeps the `mut` as the borrow's operator label (D86); `&x` does not gain one.
+        let shared = abs("fn f(mut a: i32) { let r = &a; g(r); }");
+        let mutable = abs("fn f(mut a: i32) { let r = &mut a; g(r); }");
+        assert!(shared.contains("(Unop@value (&@op)"), "shared: {shared}");
+        assert!(
+            mutable.contains("(Unop@value (&mut@op)"),
+            "mutable: {mutable}"
+        );
+        assert_eq!(shared.replace("(&@op)", "(&mut@op)"), mutable);
     }
 
     #[test]

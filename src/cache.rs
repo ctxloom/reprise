@@ -89,7 +89,8 @@ pub const GRAMMAR_VERSIONS: &[&str] = &[
 /// v12: the `normalize.normalizer` setting is gone (Rust, Python, Go and C always lower to the
 /// IR; TypeScript and Kotlin through their profiles), so the key drops the normalizer bytes;
 /// the inliner's call-site projection reads Kotlin's body block (D84).
-pub const EXTRACTION_VERSION: u32 = 12;
+/// v13: Rust `&mut x` lowers with its own operator label (D86).
+pub const EXTRACTION_VERSION: u32 = 13;
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
