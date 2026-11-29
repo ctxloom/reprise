@@ -2,7 +2,7 @@
 g1 tier=exact-normalized fp=0302d379acc13bf95324ae72fd9adfa0 tokens=149 value=149.0 div=0.0 note=None chain=None template_hash=None
   member w3_ripgrep_sort/a.rs:update span=(2, 16) lang=rust degraded=false
   member w3_ripgrep_sort/a.rs:update span=(20, 34) lang=rust degraded=false
-g2 tier=exact-normalized fp=9913a7c2997a683353d6cf7b5b3f970f tokens=110 value=92.0 div=0.0 note=None chain=None template_hash=None
+g2 tier=exact-normalized fp=580f9349b0f4814f5fd6c370d9e6dfca tokens=127 value=109.0 div=0.0 note=None chain=None template_hash=None
   member w1_gin_marshalxml/a.go:MarshalXML span=(7, 26) lang=go degraded=false
   member w1_gin_marshalxml/b.go:MarshalXML span=(7, 26) lang=go degraded=false
 g3 tier=near-normalized fp=a42866c6aa92572b84aa35b1ebcdca1c tokens=73 value=73.0 div=0.0273972602739726 note=None chain=None template_hash=Some(1462007809742714808)
@@ -29,8 +29,8 @@ g9 tier=near-normalized fp=7b6323c1d0de1b25ff60a4deaf908419 tokens=33 value=33.0
 == api_groups (0) ==
 == weak_groups (0) ==
 == unit_index (23) ==
-w1_gin_marshalxml/a.go:MarshalXML span=(7, 26) fp=9913a7c2997a683353d6cf7b5b3f970f accept_drift=false
-w1_gin_marshalxml/b.go:MarshalXML span=(7, 26) fp=9913a7c2997a683353d6cf7b5b3f970f accept_drift=false
+w1_gin_marshalxml/a.go:MarshalXML span=(7, 26) fp=580f9349b0f4814f5fd6c370d9e6dfca accept_drift=false
+w1_gin_marshalxml/b.go:MarshalXML span=(7, 26) fp=580f9349b0f4814f5fd6c370d9e6dfca accept_drift=false
 w2_ripgrep_bytecount/a.rs:byte_count span=(2, 7) fp=bd635698cdf4bc2003495f7c84ae686e accept_drift=false
 w2_ripgrep_bytecount/a.rs:byte_count span=(11, 16) fp=bd635698cdf4bc2003495f7c84ae686e accept_drift=false
 w3_ripgrep_sort/a.rs:update span=(2, 16) fp=0302d379acc13bf95324ae72fd9adfa0 accept_drift=false
@@ -73,9 +73,9 @@ api_signatures=8
 suppressed_units=0
 retrieval=RetrievalStats { candidates_landmark: 4, candidates_landmark_coverage_gated: 0, candidates_total: 4, offset_histogram_rejected: 0, htree_rejected: 0, divergence_rejected: 1, inline_caller_floor_rejected: 0, inline_source_divergence_rejected: 0, verified_pairs: 3, landmark_index_size: 836, landmark_admitted_peaks: 333 }
 total_lines=378
-total_tokens=1269
+total_tokens=1303
 duplicated_lines=248
 duplicated_lines_pct=65.60846560846561
-duplicated_tokens=530
-duplicated_tokens_pct=41.765169424743895
+duplicated_tokens=547
+duplicated_tokens_pct=41.980046047582505
 clones_per_kloc=23.80952380952381
