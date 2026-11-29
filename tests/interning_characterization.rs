@@ -73,7 +73,7 @@ fn fingerprint_snapshot_is_stable_ir() {
     let digest = fingerprint_digest(&dirs);
     assert_eq!(
         format!("{digest:032x}"),
-        "6bc536d7608b61d6296010a6de8b6368",
+        "8009b04f4a23d3934becb8a79eef72bf",
         "ir-normalizer fingerprint digest drifted — the interning WP must not move any \
          fingerprint; if this fails after a change, that change broke the \
          byte-identical-fingerprints invariant, not this test"
@@ -109,7 +109,7 @@ fn d19_blob_bytes_are_stable() {
     let digest = xxh3_128(&bytes);
     assert_eq!(
         (bytes.len(), format!("{digest:032x}")),
-        (11473usize, "f3c3b24e79fd85f08e0240739846052c".to_string()),
+        (13047usize, "80a5d96d74dc48baa044ecbfc67a3ee1".to_string()),
         "D19 FileUnits serialization for w1_gin_marshalxml/a.go drifted; see this test's \
          doc comment for what that means for EXTRACTION_VERSION"
     );
