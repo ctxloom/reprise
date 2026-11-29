@@ -18,6 +18,7 @@ pub mod inline;
 pub mod intern;
 pub mod ir;
 pub mod lang;
+pub mod litdom;
 pub mod matchtree;
 pub mod memory;
 pub mod metrics;
@@ -1208,6 +1209,17 @@ pub fn scan_source(
     let test_unit_keys = test_unit_key_index(&units, internal_repeats.is_empty());
     for r in &internal_repeats {
         let is_test_repeat = test_unit_keys.contains(&(r.file.as_path(), r.unit_name.as_str()));
+        // Report gate (D73): a run whose ONE repetition is tiny, or which is a
+        // single-statement literal table, is not an actionable internal repeat. Counted,
+        // never silent. The fold already happened — this only drops the finding.
+        if r.template_tokens < config.thresholds.repeat_min_template_tokens {
+            stats.internal_repeats_below_rep_floor += 1;
+            continue;
+        }
+        if config.report.drop_literal_table_repeats && r.period == 1 && r.dominance.literal_only() {
+            stats.internal_repeats_literal_table += 1;
+            continue;
+        }
         // Spec §2: internal-repeat key = (unit fingerprint, template hash).
         let mut fp_buf = Vec::with_capacity(32);
         fp_buf.extend_from_slice(&r.unit_fp.to_le_bytes());

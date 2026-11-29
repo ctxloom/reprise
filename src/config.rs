@@ -411,6 +411,15 @@ pub struct Thresholds {
     pub max_divergence: f64,
     pub max_holes: u32,
     pub fold_min_repeats: u32,
+    /// Per-REP floor for an `internal-repeat` finding: a run is reported only when ONE
+    /// repetition (the fold template) has at least this many normalized tokens. The
+    /// extraction gate `template_tokens * count >= min_seq_tokens` bounds the run's TOTAL
+    /// mass and so admits 3 x 10-token one-liners; this bounds the unit a reviewer would
+    /// re-roll. Report-time only (applied at assembly, after the cache) — the fold itself,
+    /// which is load-bearing canonicalization (t3-unroll convergence), is unaffected.
+    /// `0` disables. D73: 15 drops 18 of the 21 labelled findings (all incidental) and keeps
+    /// the tier's reference true positives (18 tokens per rep).
+    pub repeat_min_template_tokens: u32,
 }
 
 impl Default for Thresholds {
@@ -430,6 +439,7 @@ impl Default for Thresholds {
             max_divergence: 0.18,
             max_holes: 5,
             fold_min_repeats: 3,
+            repeat_min_template_tokens: 15,
         }
     }
 }
@@ -523,6 +533,12 @@ pub struct ReportCfg {
     /// (recommended); "line" omits it so GitHub falls back to
     /// `primaryLocationLineHash` (the churn-on-every-edit default).
     pub sarif_fingerprint: String,
+    /// Drop an `internal-repeat` finding that is a LITERAL TABLE: one statement per rep
+    /// (`period == 1`) whose reps differ only in literal values (`litdom::LiteralDominance::
+    /// literal_only`) — `out.extend(N.to_le_bytes())` x6, `project.write(path, text)` x3.
+    /// Multi-statement literal-only runs (an unrolled loop) are kept. Counted in
+    /// `stats.internal_repeats_literal_table` (D73).
+    pub drop_literal_table_repeats: bool,
 }
 
 impl Default for ReportCfg {
@@ -532,6 +548,7 @@ impl Default for ReportCfg {
             micro_region_tokens: 60,
             fail_on: "exact-normalized".into(),
             sarif_fingerprint: "structural".into(),
+            drop_literal_table_repeats: true,
         }
     }
 }

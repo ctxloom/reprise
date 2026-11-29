@@ -19,6 +19,13 @@ The initial implementation, built in four phases against the Rev 9 spec
   helper's body (new `[inline] min_caller_tokens`, default the unit floor); a caller
   still matches a copy with the helper's body written out. New stats:
   `retrieval.inline_caller_floor_rejected`, `retrieval.inline_source_divergence_rejected`.
+- **`internal-repeat` report gate (D73).** A finding needs at least
+  `[thresholds] repeat_min_template_tokens` (15) tokens per repetition, and a
+  single-statement run whose repetitions differ only in literals is dropped as a literal
+  table (`[report] drop_literal_table_repeats`). Both are counted:
+  `stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`. The
+  fold itself is unchanged. New `litdom` module: the literal census and
+  `group_divergence`, a cross-unit literal-divergence measure.
 
 ### Structural metrics — the `metrics` command
 - New report-only `reprise metrics <path>` with `--format terminal|json`, `--top N`,

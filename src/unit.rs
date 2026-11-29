@@ -168,6 +168,11 @@ pub struct InternalRepeat {
     /// Baseline identity (spec §2): (unit fingerprint, run template hash).
     pub unit_fp: u128,
     pub template_hash: u128,
+    /// Sibling nodes per repetition.
+    pub period: u32,
+    /// What varies across the run's reps: literal values only, or local bindings too
+    /// (the report gate's literal-table test, D73).
+    pub dominance: crate::litdom::LiteralDominance,
 }
 
 /// One file's extraction, keeping the raw (pre-pass) trees alive for the
@@ -377,6 +382,13 @@ fn repeat_findings(
                 template_tokens: f.template_tokens,
                 unit_fp,
                 template_hash: f.template_hash,
+                period: f.period,
+                dominance: crate::litdom::LiteralDominance {
+                    census: f.census,
+                    varying_literals: crate::litdom::varying_from_spans(&f.rep_lit_spans, src)
+                        .unwrap_or(0),
+                    varies_beyond_literals: f.locals_vary,
+                },
             });
         }
     }

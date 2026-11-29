@@ -341,7 +341,7 @@ and `weak-similarity` **never** fail CI regardless of `fail_on`.
 |---|---|---|
 | `inconsistent-update` | drift | A diff touched some but not all members of a baselined group — the untouched copies may need the same change (`check` mode only). |
 | `exact-normalized` | Type-1/2 | Whole functions identical after normalization (renames, literals, formatting, loop form all folded away). |
-| `internal-repeat` | intra-function | One function contains ≥3 near-identical statement groups — extract a loop or helper. |
+| `internal-repeat` | intra-function | One function contains ≥3 near-identical statement groups — extract a loop or helper. A repetition must be at least 15 tokens, and a one-statement run that differs only in literal values (a data table written as code) is not reported. |
 | `exact-region` | Type-2 sub-unit | An exact normalized run shared across units below whole-function scope. |
 | `near-normalized` | Type-3 | Near-miss: members share an anti-unification template with a bounded number of factorable holes. |
 | `inline-assisted` | Type-4 (helper) | Match found only after inlining a called helper — an existing helper reimplemented inline. The spliced helper body only aligns the members; size, value and similarity count source-present code alone. |

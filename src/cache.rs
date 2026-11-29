@@ -76,7 +76,9 @@ pub const GRAMMAR_VERSIONS: &[&str] = &[
 /// no longer descends into nested closures/local functions (which produced a `continue` outside
 /// any loop). The IR node-set is unchanged (so `ir::kind::SCHEME_VERSION` stays put), but these
 /// historical fingerprints move, so the cache must invalidate: a one-time global cache regen.
-pub const EXTRACTION_VERSION: u32 = 6;
+///
+/// v7: the cached `InternalRepeat` carries the run's `period` and literal dominance (D73).
+pub const EXTRACTION_VERSION: u32 = 7;
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {

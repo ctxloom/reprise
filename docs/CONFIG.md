@@ -64,6 +64,7 @@ tree (D1).
 | `max_divergence` | float | `0.18` | Anti-unification acceptance: `(|σ1|+|σ2|)/(2·|T|)` must be ≤ this. Reported similarity = `1 − divergence`. **Raised from the spec's 0.15** (D13). |
 | `max_holes` | int | `5` | AU acceptance: max factorable holes before a pair is demoted to `weak-similarity`. Consistent local↔local renames and synthetic lowering machinery are zero-cost and don't count against this budget (D14). |
 | `fold_min_repeats` | int | `3` | Minimum consecutive matching sibling subtrees to fold into a `REPEAT` node (sibling-run folding, spec §5.3). |
+| `repeat_min_template_tokens` | int | `15` | Per-repetition floor for an `internal-repeat` finding: reported only when ONE repetition has at least this many normalized tokens. `min_seq_tokens` bounds a run's total mass, which admits three 10-token one-liners; this bounds what a reviewer would re-roll. Report-time only — the fold itself, which canonicalizes unrolled loops, is unaffected. `0` disables. Dropped findings are counted in `stats.internal_repeats_below_rep_floor` (D73). |
 
 ## `[normalize]`
 
@@ -83,6 +84,7 @@ normalizer.
 | `micro_region_tokens` | int | `60` | Substantiality line for `exact-region` findings. Regions below it are "micro": still reported and still ranked — this filters nothing — but the summary counts substantial regions separately (`exact-region: N substantial of M`), so the headline number reflects what the ranking values. |
 | `fail_on` | string | `"exact-normalized"` | Minimum tier that fails `check` (CI gate). Valid: `inconsistent-update`, `exact-normalized`, `internal-repeat`, `exact-region`, `near-normalized`, `inline-assisted`, or `none` (disables the gate). `api-profile` and `weak-similarity` **never** fail CI regardless. The `--fail-on` CLI flag overrides this. Validated at config load (D31). |
 | `sarif_fingerprint` | string | `"structural"` | Source of SARIF `partialFingerprints` (D28). `"structural"` sets a stable structural/template-hash key so a code-scanning alert survives cosmetic drift (recommended). `"line"` omits our key so GitHub falls back to `primaryLocationLineHash` (churns on every edit). |
+| `drop_literal_table_repeats` | bool | `true` | Drop an `internal-repeat` finding that is a literal table: one statement per repetition whose repetitions differ only in literal values (`out.extend(N.to_le_bytes())` ×6). A multi-statement literal-only run — an unrolled loop — is kept. Counted in `stats.internal_repeats_literal_table` (D73). |
 
 ## `[tests]`
 

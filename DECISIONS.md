@@ -2213,3 +2213,40 @@ a min-side caller floor (same).
 
 **Limits.** A caller-own node at a byte offset of 2 GiB or more would read as spliced. The
 rendered template still shows the callee's text where both sides spliced it.
+
+## D73 — `internal-repeat` needs a real repetition: a per-rep floor and no single-statement literal tables (2026-11-28)
+
+**The finding.** All 21 labelled `internal-repeat` findings (reprise 8, ctxloom 13) were
+incidental — 0 strong, 0 marginal. Their per-rep templates were 8–24 tokens; twelve differed
+only in literal values (zip-header `out.extend(N.to_le_bytes())`, `project.write(path, text)`
+fixtures). They passed because the extraction floor `template_tokens * count >= min_seq_tokens`
+bounds a run's *total* mass, so three 10-token one-liners clear it. Nothing counted the tier's
+yield, and bench-mutations has no planted internal-repeat case — the bag-layer pattern.
+
+**Decision.** At report assembly (after the cache; the fold, which canonicalizes unrolled loops
+for t3-unroll, is untouched) drop a finding when
+`template_tokens < [thresholds] repeat_min_template_tokens` (15), or when
+`[report] drop_literal_table_repeats` and the run is one statement per rep whose reps differ only
+in literal values (`litdom::LiteralDominance::literal_only`). The literal-table clause is limited to
+`period == 1` because the tier's canonical true positive — an unrolled loop body — is literal-only
+too (`state[0]`/`[1]`/`[2]`); "require non-literal variance" alone loses it. Kept and bucketed
+literals are compared together, since `MaskedAll` equates them. Both drops are counted
+(`stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`). The cached
+`InternalRepeat` gains `period` and `dominance`, hence `EXTRACTION_VERSION` 7.
+
+**Measured** (`out-internal-repeat/` phase-1, reproduced exactly by the landed code): 20 of 21
+labelled findings dropped, all incidental; survivor reprise g124 (24 tokens/rep, varying locals)
+is structurally the w9 true positive. Reference true positives kept: `w9_ripgrep_cpufeatures`,
+m4a S44, phase2's unrolled loop. Self-scan drops 7 main + 13 test findings (stats 20 / 0);
+ctxloom 13 main + 170 test (162 / 21). No group of any other tier changes. bench-mutations
+identical in every class. Floors of 20+ lose w9 and S44 (18 tokens/rep).
+
+**`litdom::group_divergence`.** The same census across a group's members gives a literal
+divergence D = varying literals ÷ tokens. Literal *share* is not a signal (match tables sit at
+0.00–0.10 like everything else); D is a thin one — `D >= 0.07` on any tier loses strong
+ctxloom-other g2, `D >= 0.08` drops 22 groups with 0 strong. It lands as a measure, not a gate:
+any group-level use must be measured as a marginal cut behind the other gates, not standalone.
+
+**Not addressed.** A real one-statement logic repeat differing only in a literal
+(`retry(op, 3); retry(op, 5); retry(op, 9)`) would be dropped; the labels hold no example. The
+tier is still under no recall gate.

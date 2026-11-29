@@ -31,7 +31,7 @@ impl FoldRules for &dyn LanguageProfile {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RepeatFinding {
     pub byte_span: (u32, u32),
     pub count: u32,
@@ -39,6 +39,14 @@ pub struct RepeatFinding {
     /// MaskedAll structural hash of one period — the run's identity. Feeds the
     /// baseline fingerprint key (unit fingerprint, template hash) (spec §2).
     pub template_hash: u128,
+    /// Sibling nodes per repetition (1..=`MAX_PERIOD`).
+    pub period: u32,
+    /// Literal-dominance raw material (the fold never sees source text): the leaf census of
+    /// one period, whether local bindings differ across reps, and each rep's literal spans
+    /// in pre-order (rep-major) — `unit::repeat_findings` resolves the spans to text.
+    pub census: crate::litdom::LeafCensus,
+    pub locals_vary: bool,
+    pub rep_lit_spans: Vec<Vec<(u32, u32)>>,
 }
 
 const MAX_PERIOD: usize = 8;
@@ -91,6 +99,35 @@ pub fn fold_repeats_with(
                 reps += 1;
             }
             if reps >= min_repeats {
+                // Dispatch tables (all template nodes are match/case arms)
+                // fold but are not FINDINGS — an enum→value table is
+                // idiomatic, not actionable duplication (D30).
+                let finding = !(0..period)
+                    .all(|j| rules.is_dispatch_arm(children[i + j].as_ref().unwrap().kind));
+                let dominance = finding.then(|| {
+                    let reps_nodes: Vec<Vec<&NormNode>> = (0..reps)
+                        .map(|r| {
+                            (0..period)
+                                .map(|j| children[i + r * period + j].as_ref().unwrap())
+                                .collect()
+                        })
+                        .collect();
+                    let census = crate::litdom::census(reps_nodes[0].iter().copied());
+                    let mut first_locals = Vec::new();
+                    crate::litdom::local_seq(reps_nodes[0].iter().copied(), &mut first_locals);
+                    let mut rep_lit_spans = Vec::with_capacity(reps);
+                    let mut locals_vary = false;
+                    let mut locals = Vec::new();
+                    for rep in &reps_nodes {
+                        let mut spans = Vec::new();
+                        crate::litdom::literal_spans(rep.iter().copied(), &mut spans);
+                        rep_lit_spans.push(spans);
+                        locals.clear();
+                        crate::litdom::local_seq(rep.iter().copied(), &mut locals);
+                        locals_vary |= locals != first_locals;
+                    }
+                    (census, locals_vary, rep_lit_spans)
+                });
                 let template: Vec<NormNode> = (0..period)
                     .map(|j| children[i + j].take().unwrap())
                     .collect();
@@ -104,15 +141,16 @@ pub fn fold_repeats_with(
                 for h in &hashes[i..i + period] {
                     buf.extend_from_slice(&h.to_le_bytes());
                 }
-                // Dispatch tables (all template nodes are match/case arms)
-                // fold but are not FINDINGS — an enum→value table is
-                // idiomatic, not actionable duplication (D30).
-                if !template.iter().all(|t| rules.is_dispatch_arm(t.kind)) {
+                if let Some((census, locals_vary, rep_lit_spans)) = dominance {
                     findings.push(RepeatFinding {
                         byte_span: (start, end),
                         count: reps as u32,
                         template_tokens,
                         template_hash: xxhash_rust::xxh3::xxh3_128(&buf),
+                        period: period as u32,
+                        census,
+                        locals_vary,
+                        rep_lit_spans,
                     });
                 }
                 let repeat = NormNode::new("REPEAT", None, (start, end), template)

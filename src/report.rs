@@ -155,6 +155,10 @@ pub struct Stats {
     pub test_units: usize,
     pub findings_by_tier: BTreeMap<String, usize>,
     pub sequence_regions_found: usize,
+    /// `internal-repeat` findings dropped by `thresholds.repeat_min_template_tokens`.
+    pub internal_repeats_below_rep_floor: usize,
+    /// `internal-repeat` findings dropped as literal tables (`report.drop_literal_table_repeats`).
+    pub internal_repeats_literal_table: usize,
     pub sequence_regions_subsumed: usize,
     /// Inline variants that entered the index (≤1 per unit, spec §12 cap).
     pub inline_variants: usize,
