@@ -86,6 +86,7 @@ fn the_real_lockfile_yields_the_runtime_and_every_grammar() {
     let got = source_hash::grammar_versions(&lock);
     let toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
     // Every tree-sitter crate Cargo.toml depends on, at whatever version the lock resolved.
+    let mut checked = 0;
     for line in toml.lines() {
         if let Some((name, _)) = line.split_once(" = ")
             && (name == "tree-sitter" || name.starts_with("tree-sitter-"))
@@ -94,8 +95,10 @@ fn the_real_lockfile_yields_the_runtime_and_every_grammar() {
                 got.iter().any(|g| g.starts_with(&format!("{name}/"))),
                 "{name} missing from {got:?}"
             );
+            checked += 1;
         }
     }
+    assert!(checked >= 7, "found only {checked} tree-sitter dependencies in Cargo.toml");
 }
 
 #[test]

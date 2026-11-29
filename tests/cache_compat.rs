@@ -44,16 +44,15 @@ fn a_stored_entry_loads_as_the_extraction_it_was_given() {
     let src = include_str!("fixtures/cache_compat/blobsrc.rs");
     let path = Path::new("blobsrc.rs");
     let cfg = Config::default();
-    let write_interner = reprise::intern::LabelInterner::new();
-    let fresh =
-        reprise::unit::extract_file_units_keep_raw(path, src, Lang::Rust, &cfg, &write_interner);
+    // One interner for both sides: an `LSym` is a per-scan id, and two interners number
+    // the same string differently when they meet it in a different order. The bytes on
+    // disk hold strings, so the round trip still crosses the wire.
+    let interner = reprise::intern::LabelInterner::new();
+    let fresh = reprise::unit::extract_file_units_keep_raw(path, src, Lang::Rust, &cfg, &interner);
     assert!(!fresh.units.is_empty(), "fixture produced no units");
     let key = reprise::cache::key("blobsrc.rs", src, &cfg);
-    reprise::cache::store(dir.path(), key, &fresh, &write_interner);
-
-    // A fresh interner, as a new process reusing a warm cache has.
-    let read_interner = reprise::intern::LabelInterner::new();
-    let hit = reprise::cache::load(dir.path(), key, path, &read_interner).expect("cache hit");
+    reprise::cache::store(dir.path(), key, &fresh, &interner);
+    let hit = reprise::cache::load(dir.path(), key, path, &interner).expect("cache hit");
     assert_eq!(hit.units.len(), fresh.units.len(), "unit count");
     for (a, b) in hit.units.iter().zip(&fresh.units) {
         assert_eq!(a.name, b.name);
