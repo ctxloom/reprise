@@ -59,6 +59,7 @@ pub fn build_exact_groups(
                 Group {
                     id: String::new(),
                     tier: Tier::ExactNormalized,
+                    prominence: crate::report::Prominence::Substantial,
                     // The shared normalized structural hash (spec §2/§6.1).
                     fingerprint: crate::fingerprint::hex(members[0].fingerprint),
                     token_count,
@@ -153,6 +154,7 @@ pub fn build_inline_exact_groups(
             Group {
                 id: String::new(),
                 tier: Tier::InlineAssisted,
+                prominence: crate::report::Prominence::Substantial,
                 // The bucket's shared hash: the converged (inlined) form.
                 fingerprint: crate::fingerprint::hex(units[members[0]].fingerprint),
                 token_count: caller_tokens.min(token_count),
@@ -222,6 +224,35 @@ pub fn member_of(unit: &Unit) -> Member {
         line_span: unit.line_span,
         parse_degraded: unit.parse_degraded,
     }
+}
+
+/// A group's report weight (D75), derived from the group alone (tier, token count,
+/// members) so every consumer — rank, `check`, SARIF, the summary line — reads one
+/// classification:
+/// - `exact-region` below `report.micro_region_tokens` is micro;
+/// - `near-normalized` below `report.micro_near_tokens` is micro unless replicated
+///   (≥ `report.micro_near_replicas` members spanning ≥ 2 files).
+///
+/// Every other tier is substantial. A threshold of 0 never classifies anything micro.
+pub fn prominence(g: &Group, cfg: &crate::config::ReportCfg) -> crate::report::Prominence {
+    let micro = match g.tier {
+        Tier::ExactRegion => g.token_count < cfg.micro_region_tokens,
+        Tier::NearNormalized => {
+            g.token_count < cfg.micro_near_tokens && !is_replicated(g, cfg.micro_near_replicas)
+        }
+        _ => false,
+    };
+    if micro {
+        crate::report::Prominence::Micro
+    } else {
+        crate::report::Prominence::Substantial
+    }
+}
+
+/// ≥ `min_members` members spanning ≥ 2 distinct files. Replicas confined to one file are
+/// a sibling table, not a missing helper.
+fn is_replicated(g: &Group, min_members: usize) -> bool {
+    g.members.len() >= min_members && g.members.iter().any(|m| m.file != g.members[0].file)
 }
 
 /// Spec §6: `(members - 1) * token_count`, boosted 1.5x when members span
@@ -508,6 +539,7 @@ mod tests {
         Group {
             id: String::new(),
             tier,
+            prominence: crate::report::Prominence::Substantial,
             fingerprint: String::new(),
             token_count: 50,
             value: 50.0,
@@ -762,6 +794,7 @@ mod tests {
         Group {
             id: String::new(),
             tier,
+            prominence: crate::report::Prominence::Substantial,
             fingerprint: String::new(),
             token_count: 50,
             value: 50.0,
@@ -867,5 +900,113 @@ mod tests {
             let actual = contained_flags(&units, &raw_groups);
             assert_eq!(actual, expected, "seed {seed}");
         }
+    }
+
+    // ---- prominence (D75). Shapes are the four strong small near groups the hand
+    // labels must keep, and the marginal families they must demote. ----
+
+    fn sized(tier: Tier, tokens: u32, members: &[(&str, &str, (u32, u32))]) -> Group {
+        let mut g = mk_at(tier, members);
+        g.token_count = tokens;
+        g
+    }
+
+    fn is_micro(g: &Group, cfg: &crate::config::ReportCfg) -> bool {
+        prominence(g, cfg) == crate::report::Prominence::Micro
+    }
+
+    #[test]
+    fn micro_near_lone_small_pair_is_demoted() {
+        // reprise:g127 shape — 2 members, one file, 47 tokens: the labels call it
+        // strong, but no computable signal separates it from the 122 marginal small
+        // pairs; it is DEMOTED (still reported), not dropped.
+        let cfg = crate::config::ReportCfg::default();
+        let g = sized(
+            Tier::NearNormalized,
+            47,
+            &[
+                ("mod.rs", "lower_fn_body", (104, 114)),
+                ("mod.rs", "lower_body", (760, 770)),
+            ],
+        );
+        assert!(is_micro(&g, &cfg));
+        // A cross-file small pair is still a lone pair.
+        let pair = [("a.rs", "plan", (1, 9)), ("b.rs", "plan", (1, 9))];
+        assert!(is_micro(&sized(Tier::NearNormalized, 45, &pair), &cfg));
+    }
+
+    #[test]
+    fn micro_near_replicated_small_group_stays_substantial() {
+        // reprise:g77 shape — 3 members across 2 files, 32 tokens (the duplicated
+        // `Shapes` shim) — and ctxloom:g27 (5 files, 46 tokens): a pattern copied 3+
+        // times is a missing helper whatever its size.
+        let cfg = crate::config::ReportCfg::default();
+        let g77 = sized(
+            Tier::NearNormalized,
+            32,
+            &[
+                ("api.rs", "call_kind", (382, 387)),
+                ("inline.rs", "call_kind", (66, 71)),
+                ("inline.rs", "block_kind", (73, 78)),
+            ],
+        );
+        assert!(!is_micro(&g77, &cfg));
+        let g27 = sized(
+            Tier::NearNormalized,
+            46,
+            &[
+                ("a.rs", "command_book", (1, 9)),
+                ("b.rs", "command_book", (1, 9)),
+                ("c.rs", "keyed_book", (1, 9)),
+                ("d.rs", "book", (1, 9)),
+                ("e.rs", "command_of_type", (1, 9)),
+            ],
+        );
+        assert!(!is_micro(&g27, &cfg));
+    }
+
+    #[test]
+    fn micro_near_replicas_confined_to_one_file_stay_micro() {
+        // ctxloom:g9 shape — 13 three-line forwarders in ONE file (value-rank #3,
+        // labelled marginal): member count alone is not replication.
+        let cfg = crate::config::ReportCfg::default();
+        let ms: Vec<(&str, &str, (u32, u32))> = (0..13)
+            .map(|i| ("library.rs", "fwd", (i * 10 + 1, i * 10 + 9)))
+            .collect();
+        assert!(is_micro(&sized(Tier::NearNormalized, 44, &ms), &cfg));
+    }
+
+    #[test]
+    fn prominence_lines_are_per_tier_and_zero_disables() {
+        let cfg = crate::config::ReportCfg::default();
+        let pair = [("a.rs", "f", (1, 9)), ("b.rs", "g", (1, 9))];
+        // At the line: substantial, for both micro tiers.
+        assert!(!is_micro(
+            &sized(Tier::NearNormalized, cfg.micro_near_tokens, &pair),
+            &cfg
+        ));
+        assert!(!is_micro(
+            &sized(Tier::ExactRegion, cfg.micro_region_tokens, &pair),
+            &cfg
+        ));
+        // Below it: a region is micro whatever its replication.
+        let three = [
+            ("a.rs", "f", (1, 9)),
+            ("b.rs", "g", (1, 9)),
+            ("c.rs", "h", (1, 9)),
+        ];
+        assert!(is_micro(&sized(Tier::ExactRegion, 30, &three), &cfg));
+        // Small exact-normalized groups are 40/77 strong in the labels, and inline-assisted
+        // is scored on source-present tokens (D72) — neither is ever micro.
+        assert!(!is_micro(&sized(Tier::ExactNormalized, 30, &pair), &cfg));
+        assert!(!is_micro(&sized(Tier::InlineAssisted, 30, &pair), &cfg));
+        // 0 disables.
+        let off = crate::config::ReportCfg {
+            micro_near_tokens: 0,
+            micro_region_tokens: 0,
+            ..Default::default()
+        };
+        assert!(!is_micro(&sized(Tier::NearNormalized, 10, &pair), &off));
+        assert!(!is_micro(&sized(Tier::ExactRegion, 10, &pair), &off));
     }
 }

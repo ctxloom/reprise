@@ -106,7 +106,7 @@ fn canonical(report: &ScanReport, root: &Path) -> String {
         s.sequence_regions_subsumed
     )
     .unwrap();
-    writeln!(out, "regions_substantial={}", s.regions_substantial).unwrap();
+    writeln!(out, "micro_by_tier={:?}", s.micro_by_tier).unwrap();
     writeln!(out, "groups_subsumed_subset={}", s.groups_subsumed_subset).unwrap();
     writeln!(out, "inline_variants={}", s.inline_variants).unwrap();
     writeln!(out, "ambiguity_skips={}", s.ambiguity_skips).unwrap();

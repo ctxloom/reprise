@@ -111,6 +111,7 @@ mod tests {
         Group {
             id: "g1".into(),
             tier: Tier::NearNormalized,
+            prominence: reprise::report::Prominence::Substantial,
             fingerprint: "abc".into(),
             token_count: 80,
             value: 1.0,

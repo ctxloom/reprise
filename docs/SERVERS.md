@@ -47,10 +47,10 @@ Two consumers, two surfaces, **one substrate**:
 - No global mutable state (only the `#[global_allocator]` — jemalloc on every target but Windows and macOS); concurrent scans are safe.
 
 **One report model, all formats project from it.**
-- `Group { id, tier, fingerprint, token_count, value, divergence, template: Option<String>,
-  inline_chain, members: Vec<Member> }` (`src/report.rs:98`); `Member { file, lang, name,
-  line_span: (u32,u32), parse_degraded }` (`src/report.rs:89`); `Tier` (8 variants,
-  `src/report.rs:10`); `CheckFinding { kind, fails, group, touched, untouched,
+- `Group { id, tier, prominence, fingerprint, token_count, value, divergence, template: Option<String>,
+  inline_chain, members: Vec<Member> }` (`src/report.rs:129`); `Member { file, lang, name,
+  line_span: (u32,u32), parse_degraded }` (`src/report.rs:105`); `Tier` (8 variants,
+  `src/report.rs:11`); `CheckFinding { kind, fails, group, touched, untouched,
   trend: Option<(f64,f64)> }` (`src/check.rs:149`).
 - `similarity = 1 - divergence` (derived at render). `template` is a **rendered String**
   (holes `⟨h1⟩`, locals `v0..vN`).

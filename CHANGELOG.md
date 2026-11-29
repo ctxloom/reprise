@@ -26,6 +26,13 @@ The initial implementation, built in four phases against the Rev 9 spec
   `stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`. The
   fold itself is unchanged. New `litdom` module: the literal census and
   `group_divergence`, a cross-unit literal-divergence measure.
+- **`prominence` on every group (D75).** `"substantial"` or `"micro"`, one
+  classification for both micro notions: `exact-region` below `micro_region_tokens`,
+  and — new — `near-normalized` below `[report] micro_near_tokens` (60) unless
+  replicated (`micro_near_replicas`, 3 members across ≥2 files). Micro groups are still
+  reported but rank below every substantial group (micro regions now rank last too),
+  never gate `check`, are SARIF level `note`, and are counted apart in the summary
+  line. `stats.regions_substantial` is replaced by `stats.micro_by_tier`.
 
 ### Structural metrics — the `metrics` command
 - New report-only `reprise metrics <path>` with `--format terminal|json`, `--top N`,

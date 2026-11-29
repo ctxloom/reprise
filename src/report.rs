@@ -110,10 +110,27 @@ pub struct Member {
     pub parse_degraded: bool,
 }
 
+/// How much weight a finding carries in the report (D75) — one classification, consumed
+/// everywhere a finding's weight matters: `Micro` ranks below every `Substantial` finding,
+/// never gates `check`, maps to SARIF level `note`, and is counted separately in the
+/// summary line. Assigned once at assembly by `group::prominence`. Serialized lowercase.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Prominence {
+    /// A full finding.
+    #[default]
+    Substantial,
+    /// Reported, but too small to weigh: an `exact-region` below `report.micro_region_tokens`,
+    /// or an unreplicated `near-normalized` group below `report.micro_near_tokens`.
+    Micro,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Group {
     pub id: String,
     pub tier: Tier,
+    /// Report weight (D75). Declared order is the rank order: `Micro` sorts last.
+    pub prominence: Prominence,
     /// Stable structural fingerprint key (spec §2/§6.1, hex u128): the shared
     /// normalized hash (exact tiers), the AU template hash (near tiers), the
     /// run's token-content hash (regions), or (unit fp ‖ template hash)
@@ -142,8 +159,9 @@ pub struct Group {
 pub struct Stats {
     /// Groups dropped because their member set was a subset of another group's.
     pub groups_subsumed_subset: usize,
-    /// exact-region findings at/above `report.micro_region_tokens`.
-    pub regions_substantial: usize,
+    /// Main-section findings classified `Prominence::Micro`, by tier (D75). A tier's
+    /// substantial count is its `findings_by_tier` entry minus this.
+    pub micro_by_tier: BTreeMap<String, usize>,
     pub files_scanned: usize,
     pub files_skipped_generated: usize,
     /// Files dropped because they could not be read as UTF-8 text (I/O error or
@@ -292,10 +310,11 @@ impl ScanReport {
             s.findings_by_tier
                 .iter()
                 .map(|(tier, n)| {
-                    // The region long tail is real but low-value; the headline
-                    // shows what the ranking actually weighs (user feedback).
-                    if tier == "exact-region" && *n > s.regions_substantial {
-                        format!("{tier}: {} substantial of {n}", s.regions_substantial)
+                    // The micro long tail is real but low-value; the headline
+                    // shows what the ranking actually weighs (user feedback, D75).
+                    let micro = s.micro_by_tier.get(tier).copied().unwrap_or(0);
+                    if micro > 0 {
+                        format!("{tier}: {} substantial of {n}", n - micro)
                     } else {
                         format!("{tier}: {n}")
                     }
@@ -442,10 +461,16 @@ fn render_group(out: &mut String, rank: usize, group: &Group, verbose: bool) {
     } else {
         format!("{} tokens", group.token_count)
     };
+    let micro = if group.prominence == Prominence::Micro {
+        " · micro"
+    } else {
+        ""
+    };
     out.push_str(&format!(
-        "\n#{} [{}] value {:.0} · {} members · {}{}\n",
+        "\n#{} [{}{}] value {:.0} · {} members · {}{}\n",
         rank,
         group.tier,
+        micro,
         group.value,
         group.members.len(),
         count_label,

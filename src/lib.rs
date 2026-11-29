@@ -1155,6 +1155,7 @@ pub fn scan_source(
                     Group {
                         id: String::new(),
                         tier: Tier::ExactRegion,
+                        prominence: report::Prominence::Substantial,
                         fingerprint: fingerprint::hex(xxhash_rust::xxh3::xxh3_128(&fp_buf)),
                         token_count: r.len as u32,
                         value: r.len as f64,
@@ -1227,6 +1228,7 @@ pub fn scan_source(
         let g = Group {
             id: String::new(),
             tier: Tier::InternalRepeat,
+            prominence: report::Prominence::Substantial,
             fingerprint: fingerprint::hex(xxhash_rust::xxh3::xxh3_128(&fp_buf)),
             token_count: r.template_tokens,
             value: f64::from(r.count - 1) * f64::from(r.template_tokens),
@@ -1250,6 +1252,7 @@ pub fn scan_source(
         let g = Group {
             id: String::new(),
             tier: ng.tier,
+            prominence: report::Prominence::Substantial,
             // Spec §2/§6.1: the AU template hash is the group's stable key.
             fingerprint: fingerprint::hex(ng.template_hash),
             // Source-present scoring (D72): an inline group's size, value and divergence
@@ -1331,12 +1334,17 @@ pub fn scan_source(
     let before = main.len();
     main = group::dedupe_subset_groups(main);
     stats.groups_subsumed_subset = before - main.len();
-    stats.regions_substantial = main
+    // Report weight (D75): classified once, here; rank, check, SARIF and the summary
+    // line all read `Group::prominence`.
+    for g in main.iter_mut().chain(test_groups.iter_mut()) {
+        g.prominence = group::prominence(g, &config.report);
+    }
+    for g in main
         .iter()
-        .filter(|g| {
-            g.tier == Tier::ExactRegion && g.token_count >= config.report.micro_region_tokens
-        })
-        .count();
+        .filter(|g| g.prominence == report::Prominence::Micro)
+    {
+        *stats.micro_by_tier.entry(g.tier.to_string()).or_insert(0) += 1;
+    }
 
     rank(&mut main, "g");
     rank(&mut test_groups, "t");
@@ -1432,11 +1440,17 @@ pub fn scan_source(
     })
 }
 
+/// Orders by value, except that micro groups (`Prominence::Micro`) sort below every
+/// substantial one — demotion, never deletion.
 fn rank(groups: &mut [Group], prefix: &str) {
     groups.sort_by(|a, b| {
-        b.value
-            .partial_cmp(&a.value)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        a.prominence
+            .cmp(&b.prominence)
+            .then_with(|| {
+                b.value
+                    .partial_cmp(&a.value)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| b.token_count.cmp(&a.token_count))
             .then_with(|| a.members[0].file.cmp(&b.members[0].file))
     });
@@ -1467,6 +1481,57 @@ fn test_unit_key_index(units: &[Unit], skip: bool) -> HashSet<(&Path, &str)> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn rank_sinks_micro_below_every_substantial_group_without_dropping() {
+        // D75: a micro group with a HIGHER value than a substantial one still ranks
+        // below it, whatever its tier, and nothing is removed.
+        let cfg = Config::default();
+        let g = |tier: Tier, tokens: u32, value: f64, files: &[&str]| {
+            let mut g = Group {
+                id: String::new(),
+                tier,
+                prominence: report::Prominence::Substantial,
+                fingerprint: String::new(),
+                token_count: tokens,
+                value,
+                note: None,
+                divergence: 0.0,
+                template: None,
+                inline_chain: None,
+                members: files
+                    .iter()
+                    .map(|f| report::Member {
+                        file: PathBuf::from(*f),
+                        lang: "rust".into(),
+                        name: "f".into(),
+                        line_span: (1, 9),
+                        parse_degraded: false,
+                    })
+                    .collect(),
+            };
+            g.prominence = group::prominence(&g, &cfg.report);
+            g
+        };
+        let mut gs = vec![
+            g(Tier::NearNormalized, 44, 528.0, &["x.rs"; 13]), // micro, high value (ctxloom:g9)
+            g(Tier::ExactRegion, 40, 300.0, &["a.rs", "b.rs"]), // micro region
+            g(Tier::NearNormalized, 150, 150.0, &["a.rs", "b.rs"]), // substantial
+            g(
+                Tier::NearNormalized,
+                32,
+                64.0,
+                &["api.rs", "inline.rs", "inline.rs"],
+            ), // replicated
+        ];
+        rank(&mut gs, "g");
+        let order: Vec<u32> = gs.iter().map(|g| g.token_count).collect();
+        assert_eq!(order, vec![150, 32, 44, 40]);
+        assert_eq!(
+            gs.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+            ["g1", "g2", "g3", "g4"]
+        );
+    }
 
     fn mk_unit(file: &str, name: &str, is_test: bool) -> Unit {
         Unit {

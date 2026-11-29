@@ -76,6 +76,7 @@ mod tests {
         Group {
             id: "g".into(),
             tier: Tier::NearNormalized,
+            prominence: reprise::report::Prominence::Substantial,
             fingerprint: "0".into(),
             token_count: 10,
             value: 1.0,

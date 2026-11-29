@@ -585,6 +585,7 @@ pub fn run(
                 group: Group {
                     id: String::new(),
                     tier: Tier::InconsistentUpdate,
+                    prominence: crate::report::Prominence::Substantial,
                     fingerprint: e.fingerprint.clone(),
                     token_count: cur.map(|g| g.token_count).unwrap_or(0),
                     value: cur.map(|g| g.value).unwrap_or(0.0),
@@ -609,7 +610,8 @@ pub fn run(
         // but are noise at commit time — a 4-line idiom shared with an
         // unrelated function isn't review-worthy. Substantial regions only
         // (user feedback; same floor as the scan summary split, D36/D37).
-        if g.tier == Tier::ExactRegion && g.token_count < cfg.report.micro_region_tokens {
+        // Micro groups (D75) are likewise reported by `scan` but never gate.
+        if g.prominence == crate::report::Prominence::Micro {
             continue;
         }
         let touched_raw: Vec<&Member> = g

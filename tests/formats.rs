@@ -206,6 +206,7 @@ fn api_report() -> reprise::ScanReport {
         api_groups: vec![Group {
             id: "api-1".into(),
             tier: Tier::ApiProfile,
+            prominence: reprise::report::Prominence::Substantial,
             fingerprint: "deadbeefcafef00d".into(),
             // NOT tokens: this is the shared-rare-callee count.
             token_count: 3,
@@ -245,6 +246,59 @@ fn sarif_api_tier_labels_shared_rare_callees_not_token_count() {
     assert_eq!(
         api["properties"]["sharedRareCallees"], 3,
         "api tier count surfaces as `sharedRareCallees`"
+    );
+}
+
+/// D75: a micro group is SARIF level `note` whatever its tier — it never gates — and
+/// carries its prominence; a substantial group of the same tier keeps the gate map.
+#[test]
+fn sarif_micro_group_is_a_note() {
+    use reprise::report::{Group, Member, Prominence, ScanReport, Stats, Tier};
+    let group = |id: &str, prominence: Prominence| Group {
+        id: id.into(),
+        tier: Tier::ExactNormalized,
+        prominence,
+        fingerprint: id.into(),
+        token_count: 40,
+        value: 40.0,
+        note: None,
+        divergence: 0.0,
+        template: None,
+        inline_chain: None,
+        members: ["a", "b"]
+            .iter()
+            .map(|n| Member {
+                file: std::path::PathBuf::from(format!("src/{n}.rs")),
+                lang: "rust".into(),
+                name: (*n).into(),
+                line_span: (1, 9),
+                parse_degraded: false,
+            })
+            .collect(),
+    };
+    let report = ScanReport {
+        groups: vec![
+            group("g1", Prominence::Substantial),
+            group("g2", Prominence::Micro),
+        ],
+        test_groups: Vec::new(),
+        api_groups: Vec::new(),
+        weak_groups: Vec::new(),
+        stats: Stats::default(),
+        unit_index: Vec::new(),
+    };
+    let dir = TempDir::new().unwrap();
+    let out = sarif::scan_sarif(&report, dir.path(), &Config::default(), false);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let results = v["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results[0]["level"], "error");
+    assert_eq!(results[0]["properties"]["prominence"], "substantial");
+    assert_eq!(results[1]["level"], "note");
+    assert_eq!(results[1]["properties"]["prominence"], "micro");
+    let json = serde_json::to_value(&report.groups[1]).unwrap();
+    assert_eq!(
+        json["prominence"], "micro",
+        "JSON serializes the enum lowercase"
     );
 }
 

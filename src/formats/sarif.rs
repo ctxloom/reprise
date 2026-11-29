@@ -14,11 +14,12 @@
 //!    `primaryLocationLineHash`.
 //! 3. **`level` is NOT overloaded with the tier taxonomy.** The tier lives in
 //!    `properties.tier`; `level` is only the coarse CI-gate map (at/above
-//!    `fail_on` → error, api-profile/weak → note, else warning).
+//!    `fail_on` → error, api-profile/weak → note, else warning). A micro group
+//!    (`Prominence::Micro`, D75) is `note` whatever its tier — it never gates.
 
 use crate::check::CheckReport;
 use crate::config::Config;
-use crate::report::{Group, ScanReport, Tier};
+use crate::report::{Group, Prominence, ScanReport, Tier};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -102,8 +103,8 @@ fn physical_location(root: &Path, file: &Path, span: (u32, u32)) -> Value {
 }
 
 /// Build one SARIF result for a group, primary location at `primary_idx`.
-/// `forced_note` pins `level` to "note" (test/api/weak sections); otherwise the
-/// coarse CI map applies. `extra_props` are merged into `properties`.
+/// `forced_note` pins `level` to "note" (test/api/weak sections), as does a micro
+/// group's prominence; otherwise the coarse CI map applies. `extra_props` are merged into `properties`.
 fn result_for_group(
     group: &Group,
     primary_idx: usize,
@@ -170,7 +171,7 @@ fn result_for_group(
         text.push_str(template);
     }
 
-    let level = if forced_note {
+    let level = if forced_note || group.prominence == Prominence::Micro {
         "note"
     } else {
         coarse_level(group.tier, fail_threshold)
@@ -178,6 +179,7 @@ fn result_for_group(
 
     let mut properties = json!({
         "tier": group.tier.to_string(),
+        "prominence": group.prominence,
         "section": section,
         "divergence": group.divergence,
         "value": group.value,

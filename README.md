@@ -378,6 +378,14 @@ retired for new ones.
 | `cpd` | PMD/CPD-XML — drop into an existing CPD pipeline. |
 | `jscpd` | jscpd-JSON — drop into an existing jscpd pipeline. |
 
+Every group carries a `prominence`: `"substantial"` or `"micro"`. A micro group — an
+`exact-region` below `[report] micro_region_tokens`, or a `near-normalized` group below
+`[report] micro_near_tokens` that is not replicated across three members in two files — is
+still reported, but ranks below every substantial group, never fails `check`, is emitted at
+SARIF level `note`, and is counted apart in the summary line
+(`near-normalized: N substantial of M`). `token_count` counts source-present tokens: for
+an `inline-assisted` group, the members' own code, not the spliced helper.
+
 The SARIF emitter makes two clone-specific choices (spec §6.1): a duplicate group
 is **one result at N locations** (`relatedLocations[]`, with the template embedded
 in the message), and `partialFingerprints` is set to the **structural/template

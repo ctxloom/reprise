@@ -255,6 +255,7 @@ fn api_groups_for_lang(
         groups.push(Group {
             id: String::new(),
             tier: Tier::ApiProfile,
+            prominence: crate::report::Prominence::Substantial,
             // No structural template exists (spec §5.7); key on the member
             // pair's unit fingerprints. Never fails CI, so key churn under
             // edits is acceptable.

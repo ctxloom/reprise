@@ -522,10 +522,18 @@ impl Default for NormalizeCfg {
 #[serde(default)]
 pub struct ReportCfg {
     pub top: usize,
-    /// Regions below this token count are "micro": still reported/ranked, but
-    /// the summary line counts substantial regions separately so the headline
-    /// number reflects what the ranking actually values.
+    /// `exact-region` findings below this token count are `Prominence::Micro` (D75):
+    /// still reported, but ranked below every substantial finding, never gating
+    /// `check`, and counted separately in the summary line.
     pub micro_region_tokens: u32,
+    /// Substantiality line for `near-normalized` groups (D75): a near group whose
+    /// template is below this many tokens is `Prominence::Micro` UNLESS it is replicated
+    /// (see `micro_near_replicas`). 0 disables.
+    pub micro_near_tokens: u32,
+    /// Replication exemption: a micro-sized near group with at least this many
+    /// members spanning ≥2 files is substantial (a pattern copied 3+ times is a
+    /// missing helper whatever its size; a lone small pair is the shrug).
+    pub micro_near_replicas: usize,
     /// PR mode: minimum tier that fails CI; "none" disables (Phase 3).
     pub fail_on: String,
     /// SARIF `partialFingerprints` source (spec §6.1/§9): "structural" sets our
@@ -546,6 +554,8 @@ impl Default for ReportCfg {
         ReportCfg {
             top: 20,
             micro_region_tokens: 60,
+            micro_near_tokens: 60,
+            micro_near_replicas: 3,
             fail_on: "exact-normalized".into(),
             sarif_fingerprint: "structural".into(),
             drop_literal_table_repeats: true,

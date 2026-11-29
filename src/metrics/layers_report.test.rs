@@ -44,6 +44,7 @@ fn group(members: Vec<Member>, token_count: u32) -> Group {
     Group {
         id: "g".to_string(),
         tier: Tier::ExactNormalized,
+        prominence: crate::report::Prominence::Substantial,
         fingerprint: "deadbeef".to_string(),
         token_count,
         value: 0.0,

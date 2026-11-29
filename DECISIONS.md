@@ -2279,3 +2279,41 @@ and literal-only differences align hole-free). C preprocessor macros used as cal
 `call_expression` and lower as ordinary calls; Go and Python have no macros. Open: the template
 renderer hiding `NativeStmt` subtrees misleads reviewers about what matched — a display change for
 a separate decision.
+
+## D75 — one `Prominence` classification; unreplicated small near groups are micro (2026-11-28)
+
+**The finding.** Of the 264 labelled `near-normalized` groups (39 strong / 205 marginal / 20
+incidental), 165 are under 60 tokens: 4 strong / 144 marginal / 17 incidental. No computable signal
+separated "small but meaningful" from "small and shrug-worthy" cleanly — callee rarity,
+shared-subtree df, hole structure, literal fraction and Seam C boilerplate were all flat or
+inverted on these labels (`out-near-small/signal-distributions.txt`). One cheap structural signal
+did: **replication**, at least 3 members spanning at least 2 files — the reviewers' own stated
+reason ("five places build…"). Deleting small groups instead was measured and rejected: it breaks
+the mutation-recall gate (t1-comments rust/seed3 lost, t3-unroll 0/2).
+
+**Decision.** `report::Group` carries `prominence: Prominence { Substantial, Micro }` (serialized
+lowercase; an enum, not a flag, so later categories extend it). `group::prominence` is the one
+classifier, run once at assembly: an `exact-region` below `[report] micro_region_tokens` (60) — the
+existing micro notion, until now only a stats count — and a `near-normalized` group below
+`[report] micro_near_tokens` (60) that is not replicated (`micro_near_replicas`, 3, across ≥ 2
+files) are micro. Every consumer reads the field: `rank` sorts micro below every substantial group,
+`check` skips micro groups (as it already skipped micro regions), SARIF emits them at level `note`,
+and the summary prints `tier: N substantial of M` from `stats.micro_by_tier`, which replaces
+`stats.regions_substantial`. Micro groups are never dropped.
+
+**Measured on the labels** (landed code, after D72/D73): 151 near groups demoted — 134 marginal,
+16 incidental, 1 strong (reprise g127, a trait default method equal to a free fn in the same file,
+the one accepted loss: indistinguishable from the 122 small marginal pairs on every signal, so the
+rules that keep it are fitted to its own value). The other 3 strong small groups (g77, ctxloom g27,
+g85) stay substantial. Strong share in the top 20% of the labelled ctxloom-near slice 22/44 →
+25/44; ctxloom main top-200 strong 93 → 100. Folding exact-region micro into the same rank rule
+changes no labelled group's prominence (every labelled region is ≥ 60 tokens) and leaves the
+ctxloom ranking identical through the top 200; on the self-scan top-100 strong goes 25 → 26 against
+near-only demotion. bench-mutations unchanged in every class (demotion keeps groups).
+
+**Policy change accepted.** A new small, unreplicated near clone introduced in a PR no longer fails
+`check`, mirroring micro regions. `micro_near_tokens = 0` restores the old order and gate.
+
+**Limits.** The constants come from two Rust corpora; Go, Python and C unit sizes differ and are
+unmeasured. `inline-assisted` is never micro: it is scored on source-present tokens (D72), and
+extending the line to it needs its own measurement.
