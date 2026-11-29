@@ -188,12 +188,12 @@ fn mutate_comments(src: &str, ext: &str) -> String {
 
 // ---------- harness ----------
 
-/// Base config for a bench run. `REPRISE_NORMALIZER=ir` (or any known selector)
-/// runs the ENTIRE bench on that normalizer path — the standing IR-recall gate
-/// (`just bench-mutations-ir`). Unset keeps the historical default, so a plain
-/// `just bench-mutations` is byte-identical to before. This exists because the
-/// bench formerly hard-coded `Config::default()` (historical), so IR-path
-/// mutation recall was never measured (the §8 flip masking).
+/// Base config for a bench run. `REPRISE_NORMALIZER` (`ir` or `historical`) pins the
+/// whole bench to that normalizer (`just bench-mutations-ir` /
+/// `just bench-mutations-historical`). Unset, it runs `Config::default()`, whose
+/// normalizer is `ir`, so `just bench-mutations` measures the IR path. TypeScript and
+/// Kotlin seeds run the historical normalizer under either setting: they have no IR
+/// frontend.
 fn bench_config() -> Config {
     let mut cfg = Config::default();
     if let Ok(n) = std::env::var("REPRISE_NORMALIZER") {
@@ -283,10 +283,35 @@ fn load_companions(seed: &Seed, class: &str) -> Vec<String> {
     fs::read_to_string(&path).into_iter().collect()
 }
 
+/// Per-(class, language) tallies. The aggregate lines above mix languages that take
+/// different normalizer paths: TypeScript and Kotlin have no IR frontend, so they run the
+/// historical normalizer even under `REPRISE_NORMALIZER=ir`. An IR-vs-historical parity
+/// comparison is only meaningful per language, so every run prints this breakdown too.
+type ByLang = BTreeMap<(String, String), (u32, u32)>;
+
+fn tally(by_lang: &mut ByLang, class: &str, seed: &Seed, hit: bool) {
+    let lang = seed.name.split_once('/').map_or("?", |(d, _)| d);
+    let e = by_lang
+        .entry((class.to_string(), lang.to_string()))
+        .or_insert((0, 0));
+    e.1 += 1;
+    if hit {
+        e.0 += 1;
+    }
+}
+
+fn print_by_lang(by_lang: &ByLang) {
+    println!("  by language:");
+    for ((class, lang), (hit, total)) in by_lang {
+        println!("    {class:<22} {lang:<11} {hit}/{total}");
+    }
+}
+
 #[test]
 fn phase1_mutation_recall_is_100_percent() {
     let seeds = load_seeds();
     let mut results: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+    let mut by_lang: ByLang = BTreeMap::new();
     let mut failures = Vec::new();
 
     for seed in &seeds {
@@ -307,7 +332,9 @@ fn phase1_mutation_recall_is_100_percent() {
             );
             let entry = results.entry(class).or_insert((0, 0));
             entry.1 += 1;
-            if converges(seed, &mutant) {
+            let hit = converges(seed, &mutant);
+            tally(&mut by_lang, class, seed, hit);
+            if hit {
                 entry.0 += 1;
             } else {
                 failures.push(format!("{class} on {}", seed.name));
@@ -319,6 +346,7 @@ fn phase1_mutation_recall_is_100_percent() {
     for (class, (hit, total)) in &results {
         println!("  {class:<16} {hit}/{total}");
     }
+    print_by_lang(&by_lang);
     assert!(
         failures.is_empty(),
         "Phase-1 gate requires 100% recall; missed:\n  {}",
@@ -332,6 +360,7 @@ fn phase1_mutation_recall_is_100_percent() {
 fn phase2_mutation_recall_meets_gate() {
     let seeds = load_seeds();
     let mut results: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let mut by_lang: ByLang = BTreeMap::new();
 
     for seed in &seeds {
         for (class, variant) in load_variants(seed) {
@@ -343,9 +372,11 @@ fn phase2_mutation_recall_meets_gate() {
                 "variant `{class}` identical on {}",
                 seed.name
             );
+            let hit = converges(seed, &variant);
+            tally(&mut by_lang, &class, seed, hit);
             let entry = results.entry(class).or_insert((0, 0));
             entry.1 += 1;
-            if converges(seed, &variant) {
+            if hit {
                 entry.0 += 1;
             }
         }
@@ -355,6 +386,7 @@ fn phase2_mutation_recall_meets_gate() {
     for (class, (hit, total)) in &results {
         println!("  {class:<22} {hit}/{total}");
     }
+    print_by_lang(&by_lang);
 
     let recall = |class: &str| -> f64 {
         let (hit, total) = results
@@ -421,6 +453,7 @@ fn converges_inline(seed: &Seed, variant_source: &str, companions: &[String]) ->
 fn phase3_mutation_recall_meets_gate() {
     let seeds = load_seeds();
     let mut results: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let mut by_lang: ByLang = BTreeMap::new();
 
     for seed in &seeds {
         for (class, variant) in load_variants(seed) {
@@ -433,9 +466,11 @@ fn phase3_mutation_recall_meets_gate() {
                 seed.name
             );
             let companions = load_companions(seed, &class);
+            let hit = converges_inline(seed, &variant, &companions);
+            tally(&mut by_lang, &class, seed, hit);
             let entry = results.entry(class.clone()).or_insert((0, 0));
             entry.1 += 1;
-            if converges_inline(seed, &variant, &companions) {
+            if hit {
                 entry.0 += 1;
             }
         }
@@ -445,6 +480,7 @@ fn phase3_mutation_recall_meets_gate() {
     for (class, (hit, total)) in &results {
         println!("  {class:<22} {hit}/{total}");
     }
+    print_by_lang(&by_lang);
 
     let recall = |class: &str| -> f64 {
         let (hit, total) = results
