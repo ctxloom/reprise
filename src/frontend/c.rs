@@ -707,10 +707,8 @@ fn lower_update_c(
 }
 
 /// The actual `i++`/`i--` → `Assign{ i@place, Binop@value{ i@left, ±@op, 1@right(kept) } }`
-/// synthesis — byte-identical in shape to Go's `lower_inc_dec` (Family B / D-IR-14). The
-/// lvalue is lowered TWICE (target/place — the write, and left — the read); idempotent, no
-/// side effects in a lowering. `1` is the kept structural constant (spec §5.2.5), never
-/// bucketed, matching Go's synthesized update literal exactly.
+/// synthesis: the shared [`super::lower_step_update`] (Go's `lower_inc_dec` calls it too), given
+/// C's operator token and its `argument` lvalue.
 fn desugar_update(
     fe: &dyn Frontend,
     node: Node,
@@ -728,24 +726,14 @@ fn desugar_update(
     } else {
         "-"
     };
-    let lvalue = node.child_by_field_name("argument");
-    let place = lvalue.and_then(|n| fe.lower_node(n, Some("place"), src, log));
-    let read = lvalue.and_then(|n| fe.lower_node(n, Some("left"), src, log));
-    let op = NormNode::new(op_text, Some("op"), span, Vec::new());
-    let one = NormNode::new(kind::LIT, Some("right"), span, Vec::new())
-        .with_label(Label::LitKept(log.label_interner().intern("1")));
-    let binop = NormNode::new(
-        kind::BINOP,
-        Some("value"),
-        span,
-        read.into_iter().chain([op, one]).collect(),
-    );
-    log.record(TransformKind::AugAssign, span, Witness::None);
-    NormNode::new(
-        kind::ASSIGN,
+    super::lower_step_update(
+        fe,
+        node.child_by_field_name("argument"),
+        op_text,
         field,
         span,
-        place.into_iter().chain(std::iter::once(binop)).collect(),
+        src,
+        log,
     )
 }
 

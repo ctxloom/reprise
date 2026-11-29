@@ -1096,6 +1096,42 @@ pub(crate) fn bind_pattern_idents(node: &mut NormNode) {
     }
 }
 
+/// `i++`/`i--` (`op` is `"+"`/`"-"`) desugars to the [`lower_aug_assign`] shape `i = i ± 1`
+/// (Family B / D-IR-14): `Assign{ i@place, Binop@value{ i@left, ±@op, 1@right } }`, recording
+/// `AugAssign`. There is no `+= 1` CST node to route through `lower_aug_assign` (the `1` is
+/// synthetic), so the shape is built here. The lvalue is lowered TWICE: the assignment target
+/// (`@place`, the write) and the binop's left operand (`@left`, the read); lowering is
+/// idempotent. The literal `1` is a kept structural constant (spec §5.2.5), never bucketed.
+/// Each caller finds the operator and the lvalue in its own grammar (C, Go).
+pub(crate) fn lower_step_update(
+    fe: &dyn Frontend,
+    lvalue: Option<Node>,
+    op: &'static str,
+    field: Option<&str>,
+    span: (u32, u32),
+    src: &str,
+    log: &mut TransformLog,
+) -> NormNode {
+    let place = lvalue.and_then(|n| fe.lower_node(n, Some("place"), src, log));
+    let read = lvalue.and_then(|n| fe.lower_node(n, Some("left"), src, log));
+    let op = NormNode::new(op, Some("op"), span, Vec::new());
+    let one = NormNode::new(kind::LIT, Some("right"), span, Vec::new())
+        .with_label(Label::LitKept(log.label_interner().intern("1")));
+    let binop = NormNode::new(
+        kind::BINOP,
+        Some("value"),
+        span,
+        read.into_iter().chain([op, one]).collect(),
+    );
+    log.record(TransformKind::AugAssign, span, Witness::None);
+    NormNode::new(
+        kind::ASSIGN,
+        field,
+        span,
+        place.into_iter().chain(std::iter::once(binop)).collect(),
+    )
+}
+
 /// A lambda whose `parameters` field lists plain `identifier` params and whose `body` field is
 /// one expression — Python `lambda x: e` and Rust `|x| e` — → `Lambda{ x@param, e@body }`
 /// (§5 `Lambda`). Any other parameter shape (patterns, typed params) is not a param here.

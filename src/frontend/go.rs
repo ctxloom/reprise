@@ -515,8 +515,8 @@ fn lower_return_go(
 
 /// `i++` / `i--` desugars to the [`lower_aug_assign`] shape `i = i ± 1` (Family B / D-IR-14):
 /// `Assign{ i@place, Binop@value{ i@left, ±@op, 1@right } }`, recording `AugAssign`. There is
-/// no `+= 1` CST node to route through the shared helper (the `1` is synthetic), so the same
-/// synthesis is reproduced here. Desugaring — rather than a bare `Unop` — converges Go's
+/// no `+= 1` CST node to route through that helper (the `1` is synthetic), so the shared
+/// [`super::lower_step_update`] synthesizes it (C's `i++` calls it too). Desugaring — rather than a bare `Unop` — converges Go's
 /// loop-counter idiom across `i++` / `i += 1` / `i = i + 1` and with the Rust/Python
 /// equivalents. The literal `1` is a kept structural constant (spec §5.2.5), never bucketed.
 fn lower_inc_dec(
@@ -532,27 +532,7 @@ fn lower_inc_dec(
     } else {
         "-"
     };
-    let lvalue = node.named_child(0);
-    // The lvalue appears twice: the assignment target (`@place`, a mutation) and the binop's
-    // left operand (`@left`, the read). Lowering it twice is idempotent (§ `lower_aug_assign`).
-    let place = lvalue.and_then(|n| fe.lower_node(n, Some("place"), src, log));
-    let read = lvalue.and_then(|n| fe.lower_node(n, Some("left"), src, log));
-    let op = NormNode::new(op_text, Some("op"), span, Vec::new());
-    let one = NormNode::new(kind::LIT, Some("right"), span, Vec::new())
-        .with_label(Label::LitKept(log.label_interner().intern("1")));
-    let binop = NormNode::new(
-        kind::BINOP,
-        Some("value"),
-        span,
-        read.into_iter().chain([op, one]).collect(),
-    );
-    log.record(TransformKind::AugAssign, span, Witness::None);
-    NormNode::new(
-        kind::ASSIGN,
-        field,
-        span,
-        place.into_iter().chain(std::iter::once(binop)).collect(),
-    )
+    super::lower_step_update(fe, node.named_child(0), op_text, field, span, src, log)
 }
 
 /// `assignment_statement`: plain `=` maps to a canonical `Assign` (a *mutation* — `@place`,
