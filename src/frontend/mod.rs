@@ -108,9 +108,7 @@ pub(crate) trait Frontend {
         src: &str,
         log: &mut TransformLog,
     ) -> NormNode {
-        node.child_by_field_name("body")
-            .and_then(|b| self.lower_node(b, Some("body"), src, log))
-            .unwrap_or_else(|| NormNode::new(kind::BLOCK, Some("body"), span, Vec::new()))
+        lower_body(self, node, span, src, log)
     }
 
     /// The unit's role — production, test body or test support (spec §5.1 test-code policy;
@@ -766,8 +764,11 @@ fn lower_stmts(fe: &dyn Frontend, node: Node, src: &str, log: &mut TransformLog)
     out
 }
 
-pub(crate) fn lower_body(
-    fe: &dyn Frontend,
+/// A function-like node's `body` field, lowered as-is (an empty `Block` when absent): the
+/// default [`Frontend::lower_fn_body`], and the body of every loop lowering.
+/// Generic (`?Sized`) so the trait default can pass `self` without a `Sized` bound.
+pub(crate) fn lower_body<F: Frontend + ?Sized>(
+    fe: &F,
     node: Node,
     span: (u32, u32),
     src: &str,
