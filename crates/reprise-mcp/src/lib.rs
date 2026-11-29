@@ -137,7 +137,7 @@ pub fn find_similar_json(path: &str, snippet: &str, lang: &str) -> anyhow::Resul
 }
 
 /// One-vs-one verdict: exact structural duplicate, else anti-unify and accept
-/// under reprise's near-clone thresholds. `None` when the pair is not a clone.
+/// under production's near-tier acceptance. `None` when the pair is not a near clone.
 fn compare(
     cand: &reprise::Unit,
     u: &reprise::Unit,
@@ -184,8 +184,12 @@ fn compare(
         ir,
         label_interner,
     );
+    // Acceptance IS production's near tier, not a copy: its divergence gate (a pair
+    // over `max_divergence` is rejected before the accept/weak split), then
+    // `is_accepted` (hole budget AND factorable). A pair production demotes to
+    // weak-similarity is not reported here as a near clone.
     if outcome.divergence <= cfg.thresholds.max_divergence
-        && outcome.holes.len() as u32 <= cfg.thresholds.max_holes
+        && reprise::matchtree::is_accepted(&outcome, cfg)
     {
         Some(SimMatch {
             file: rel,
