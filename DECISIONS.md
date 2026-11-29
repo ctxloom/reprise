@@ -2250,3 +2250,32 @@ any group-level use must be measured as a marginal cut behind the other gates, n
 **Not addressed.** A real one-statement logic repeat differing only in a literal
 (`retry(op, 3); retry(op, 5); retry(op, 9)`) would be dropped; the labels hold no example. The
 tier is still under no recall gate.
+
+## D74 — Rust macro invocations already keep their identity; no frontend change (2026-11-28)
+
+**The claim.** Phase-1 measurement of small near groups concluded that the Rust frontend lowers
+every `macro_invocation` to one opaque token, dropping its name and arguments, so `code!(…)`
+aligns with `panic!(…)`/`vec![…]` hole-free and ctxloom's `Diagnostic::code` tables (g208, g228,
+g426, g496, g561, all incidental) match on macro erasure. A fix — keep the name, give the token
+tree a content identity — was planned with an `EXTRACTION_VERSION` bump.
+
+**Measured: false.** The IR (and historical) Rust lowering is `NativeStmt[macro_invocation]
+(Var <name>) (NativeStmt[token_tree] <leaves…>)`: the name and every named token-tree leaf
+(identifiers, literals, nested token trees) are kept, unexpanded (D44). Anti-unifying the phase-1
+experiment's two functions (`code!` ×4 vs `panic!`/`vec!`/`format!`/`todo!`) gives **9 holes,
+divergence 0.105** — every hole is macro content, and the pair lands in `weak-similarity` over
+the hole budget, not in a group. The misreading came from `au::render_template`: it prints any
+labelled node by its label and returns, so a `NativeStmt` renders as its tag (`macro_invocation`,
+`match_pattern`, `struct_pattern`) with its whole subtree — holes included — hidden.
+
+**Why the `Diagnostic::code` tables match.** The same macro with differing string arguments:
+ctxloom g208 is `code!("approval-expired")` … vs `code!("output")` …. That is literal bucketing
+(spec §5.2.5), measured by D73's `litdom::group_divergence`, not macro identity. Hashing argument
+text would undo literal normalization for macros alone.
+
+**Decision.** No frontend change and no version bump for macros. `tests/macro_identity.rs` pins the
+behaviour (different macros and different non-literal arguments make holes; identical invocations
+and literal-only differences align hole-free). C preprocessor macros used as calls parse as
+`call_expression` and lower as ordinary calls; Go and Python have no macros. Open: the template
+renderer hiding `NativeStmt` subtrees misleads reviewers about what matched — a display change for
+a separate decision.
