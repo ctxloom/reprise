@@ -26,7 +26,8 @@ The initial implementation, built in four phases against the Rev 9 spec
   at micro prominence). Both are counted:
   `stats.internal_repeats_below_rep_floor`, `stats.internal_repeats_literal_table`. The
   fold itself is unchanged. New `litdom` module: the literal census and
-  `group_divergence`, a cross-unit literal-divergence measure.
+  `group_divergence`, a cross-unit literal-divergence measure. bench-mutations gains an
+  `ir-unrolled-table` class that guards the tier's recall.
 - **`prominence` on every group (D75).** `"substantial"` or `"micro"`, one
   classification for both micro notions: `exact-region` below `micro_region_tokens`,
   and — new — `near-normalized` below `[report] micro_near_tokens` (60) unless

@@ -10,6 +10,10 @@
 //!   t1-comments    — full-line + end-of-line comment noise
 //!   t2-rename      — word-boundary rename of all unit-local identifiers
 //!   t2-literals    — non-keep-list literal value changes
+//!
+//! Phase-2/3 classes are curated variants under `benches/mutations/variants/`. The
+//! `ir-unrolled-table` class (`benches/mutations/repeats/`) plants one internal repeat per
+//! file and gates the `internal-repeat` tier's recall (D73).
 
 use reprise::config::{Config, Normalizer};
 use std::collections::BTreeMap;
@@ -201,6 +205,12 @@ fn bench_config() -> Config {
     // sweep (the bench builds its Config in-process and never reads a `reprise.toml`).
     if let Ok(v) = std::env::var("REPRISE_LM_FAN_OUT") {
         cfg.retrieval.landmark_fan_out = v.parse().expect("REPRISE_LM_FAN_OUT: usize");
+    }
+    // Per-repetition floor override (D73), so the internal-repeat class can be shown to fail
+    // when the floor is raised past its planted repetitions.
+    if let Ok(v) = std::env::var("REPRISE_REPEAT_MIN_TEMPLATE_TOKENS") {
+        cfg.thresholds.repeat_min_template_tokens =
+            v.parse().expect("REPRISE_REPEAT_MIN_TEMPLATE_TOKENS: u32");
     }
     cfg
 }
@@ -452,6 +462,63 @@ fn phase3_mutation_recall_meets_gate() {
         "mutual-recursion recall {} < 0.5 — the SCC chain failed its gate",
         recall("t4-mutual-recursion")
     );
+}
+
+/// Internal-repeat recall (D73): `benches/mutations/repeats/<lang>/*` each plant one unrolled
+/// table loop — multi-statement repetitions of at least `repeat_min_template_tokens` (15)
+/// tokens that differ only in a literal index (`state[0]`, `state[1]`, `state[2]`), the shape
+/// of the tier's real true positive (`w9_ripgrep_cpufeatures`, phase2's unrolled loop). Each
+/// scanned alone must report an `internal-repeat` on its unit. Guards the tier's recall
+/// against D73's report gate: the per-rep floor and the literal-table drop. Raising the floor
+/// past the planted repetitions (`REPRISE_REPEAT_MIN_TEMPLATE_TOKENS`) fails this gate.
+#[test]
+fn internal_repeat_recall_is_100_percent() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/mutations/repeats");
+    let mut planted: Vec<PathBuf> = fs::read_dir(&root)
+        .unwrap()
+        .flat_map(|lang| fs::read_dir(lang.unwrap().path()).unwrap())
+        .map(|f| f.unwrap().path())
+        .collect();
+    planted.sort();
+    assert!(planted.len() >= 3, "planted repeats: {planted:?}");
+    let mut missed = Vec::new();
+    println!("\nmutation recall (internal-repeat):");
+    for path in &planted {
+        let dir = TempDir::new().unwrap();
+        let name = path.file_name().unwrap();
+        fs::write(dir.path().join(name), fs::read_to_string(path).unwrap()).unwrap();
+        let report = reprise::scan(dir.path(), &bench_config()).unwrap();
+        let found = report
+            .groups
+            .iter()
+            .chain(report.test_groups.iter())
+            .find(|g| g.tier.to_string() == "internal-repeat");
+        let rel = path.strip_prefix(&root).unwrap().display().to_string();
+        match found {
+            Some(g) => println!(
+                "  ir-unrolled-table {rel:<28} 1/1  ({} tokens/rep, {:?})",
+                g.token_count, g.prominence
+            ),
+            None => {
+                println!("  ir-unrolled-table {rel:<28} 0/1");
+                missed.push(rel);
+            }
+        }
+    }
+    println!(
+        "  ir-unrolled-table {}/{}",
+        planted.len() - missed.len(),
+        planted.len()
+    );
+    // Measured: the historical normalizer's fold extracts no repeat from the Go case at all
+    // (`stats.internal_repeats_*` both 0 — a historical-path gap, not D73's gate). Pinned
+    // exactly, so a change in either direction is seen.
+    let expected: &[&str] = if normalizer_is_historical() {
+        &["go/unrolled_table.go"]
+    } else {
+        &[]
+    };
+    assert_eq!(missed, expected, "internal repeats not reported");
 }
 
 /// Random-pair control (spec §7.1): scanning ALL seeds together must produce

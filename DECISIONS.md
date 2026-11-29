@@ -2254,8 +2254,13 @@ ctxloom-other g2, `D >= 0.08` drops 22 groups with 0 strong. It lands as a measu
 any group-level use must be measured as a marginal cut behind the other gates, not standalone.
 
 **Not addressed.** A real one-statement logic repeat differing only in a literal
-(`retry(op, 3); retry(op, 5); retry(op, 9)`) would be dropped; the labels hold no example. The
-tier is still under no recall gate.
+(`retry(op, 3); retry(op, 5); retry(op, 9)`) would be dropped; the labels hold no example.
+
+**Recall gate.** bench-mutations' `ir-unrolled-table` class (`benches/mutations/repeats/`,
+`internal_repeat_recall_is_100_percent`) plants three unrolled table loops (Rust, Python, Go;
+18, 26 and 21 tokens per repetition, literal-index variance, multi-statement) and requires each
+to report. A per-rep floor of 19 loses the Rust case; 27 loses all three. On the historical
+normalizer the Go case extracts no repeat at all; that gap is pinned.
 
 ## D74 — Rust macro invocations already keep their identity; no frontend change (2026-11-28)
 
