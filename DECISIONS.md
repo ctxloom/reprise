@@ -2469,11 +2469,12 @@ then each allowlisted token as a leaf whose kind is its text, in source order, u
 unexpanded (D44). `EXTRACTION_VERSION` stays at this branch's 11.
 
 **Why an allowlist, not "every token but delimiters".** Measured both (`out-precision-2`,
-cold capped scans against unit 1's build). Keeping every non-delimiter token also kept `.`,
+cold capped scans against unit 1's build). Keeping every token but delimiters, `,` and `;` also kept `.`,
 `::` and `:`, which inflated ctxloom's token total 5.2% (1,356,323 → 1,426,443), lifted 231 units
 over the size floor and added 331 test-section groups (1996 → 2327), mostly micro
 `exact-region` runs in assertion-heavy tests: a token-count shift, not a precision fix
-(`u3a-stats.txt`). The operator allowlist moves the total 1.2% (→ 1,372,685) and the test section
+(`u3a-denylist-stats.txt`; dropping `.` and `::` too, `u3a-nodot-eval-vs-u1.txt`, already cut
+it to +65). The operator allowlist moves the total 1.2% (→ 1,372,685) and the test section
 1996 → 2046, main 1592 → 1603 (`u3a-eval-vs-u1.txt`).
 
 **Measured on the labels** (`u3a-eval-vs-u1.txt`): **no strong group changes**; 6 of 604 move.
