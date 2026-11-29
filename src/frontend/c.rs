@@ -974,7 +974,6 @@ mod tests {
 
     #[test]
     fn c_unit_is_test_matches_kunit_conventions() {
-        use crate::frontend::Frontend;
         use crate::lang::Lang;
         use std::path::Path;
         let mut parser = tree_sitter::Parser::new();
