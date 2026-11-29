@@ -18,7 +18,7 @@
 //!   report instead of an identical one.
 //!
 //! Both holes at once: a `GitSource` scan (mirrors `check`'s call sites,
-//! `src/check.rs:367`,`:392`) with `[cache] enabled = false` must produce a
+//! `src/check.rs:367`,`:392`) with `[cache] mode = "off"` must produce a
 //! byte-identical report to the same content scanned via `FsSource` with caching on.
 
 use reprise::config::Config;

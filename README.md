@@ -261,18 +261,18 @@ metrics must never become one.
 
 ```
 reprise metrics: .
-  files measured: rust 150, python 1
+  files measured: rust 157, python 1
 
 cohesion — LCOM4, worst first (3 of 50, file-local scope):
-  LCOM4 28  src/lang/go.rs GoProfile (28 methods, lines 81-309)
+  LCOM4 28  src/lang/kotlin.rs KotlinProfile (29 methods, lines 64-295)
 
-coupling — rust (150 nodes, file granularity):
-  150 files, 368 edges, propagation cost 0.06; unresolved: 432 external, 242 unknown
-  resolver accuracy: precision ~1.00 (sampled, n=25), recall ~0.83-0.91 intra-crate ...
+coupling — rust (157 nodes, file granularity):
+  157 files, 461 edges, propagation cost 0.13; unresolved: 453 external, 219 unknown
+  resolver accuracy: intra-crate precision ~1.00 recall ~0.83-0.91 (hand-labelled, n=25) ...
   dependency cycles: 2 (2 shown)
     src/ir/edit.rs <-> src/ir/pass.rs
-  furthest from the main sequence (D; 35 unconnected excluded):
-    D 1.00  I 0.00  A 0.00  Ca 51  Ce 0  types 14  src/config.rs
+  furthest from the main sequence (D; 34 unconnected excluded):
+    D 1.00  I 0.00  A 0.00  Ca 55  Ce 0  types 19  src/config.rs
 ```
 
 **What the numbers are.** `LCOM4` counts a container's disjoint

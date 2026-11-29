@@ -47,6 +47,18 @@ The initial implementation, built in four phases against the Rev 9 spec
   `-`, `&`, `*`, `?`, comparisons, arithmetic, logical, assignment, ranges) are now
   leaves of the token tree on both normalizers; delimiters, separators and path
   punctuation are still dropped. Macros stay unexpanded (D44).
+- **Swapped and opposite comparisons are no longer identical (D87, D88).** A Local↔Local
+  leaf mismatch is a free rename only when the use-site locals form a consistent one-to-one
+  map, as D14 states. Before, every such mismatch was free, so `total < count` matched
+  `total > count` and `count < total` at divergence 0. Locals are now numbered per binding,
+  not per name, so a shadowed rebinding (`let text = …; let text = text.join(…)`) is
+  recognised as a consistent rename rather than a swap. Binder sites keep their free
+  renames, and TypeScript/Kotlin keep the per-name rule. Measured against the 604 labels:
+  no strong group lost; three strong groups merge into one five-member `exact-normalized`
+  group.
+- **Rust `&mut x` differs from `&x` (D86).** A mutable borrow lowers with its own operator
+  label, so shared and mutable twins (`get`/`get_mut`) cost one hole instead of matching
+  exactly. Inside macro token trees the two are still indistinguishable.
 - **An inconsistent update of a micro group is micro (D81).** The finding carries its base
   group's prominence (stored in the base-state snapshot), so it never fails `check`.
 - **Micro-exact (D82).** Exact duplicates of units below the unit floor are reported as
@@ -77,6 +89,19 @@ The initial implementation, built in four phases against the Rev 9 spec
   (`auto`/`always`/`never`) and `[retrieval] retriever` (`landmark`) reject an unknown value
   when `reprise.toml` is parsed. `[cache] mode = "per-file" | "off"` (default `per-file`)
   replaces `[cache] enabled`.
+- **`[thresholds] candidate_sim` is deleted.** Nothing read it once reprise-mcp's
+  `find_similar` began using production's size gate and acceptance rule
+  (`matchtree::size_gate_passes`, `matchtree::is_accepted`). An old `reprise.toml` that sets
+  it still loads; unknown keys are ignored.
+
+### Mutation testing
+- **`just mutants GLOB` runs cherenkov (D85).** Mutants are applied under GDB, with no
+  source edits and no worktree, and are judged by the whole workspace's tests
+  (`.cargo/mutants.toml`: `test_workspace = true`). Runs are resumable
+  (`--store .cherenkov/store/runs.sqlite`) and bounded by `MUTANTS_JOBS` (default 2).
+  Per-module verdicts are committed under `.cherenkov/verdicts/`. A kill rate counts only
+  the mutants cherenkov can judge, so state it with its `unsupported` count. A
+  workspace-scoped run peaks near 15 GB for one module, so run it on a quiet machine.
 
 ### Report
 - **Templates show every compared position (D76).** A labelled node with a subtree (a
