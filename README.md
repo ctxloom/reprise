@@ -635,6 +635,7 @@ Everything runs through [`just`](https://github.com/casey/just):
 
 ```sh
 just build            # the whole workspace: CLI + both servers
+just build-release    # optimized CLI binary: target/release/reprise
 just test             # cargo test --workspace --all-targets
 just lint             # clippy -D warnings + cargo fmt --check
 just bench-mutations  # the mutation-recall gate (spec §7.1)

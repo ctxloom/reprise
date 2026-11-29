@@ -3,6 +3,11 @@ default: test
 build:
     cargo build --workspace
 
+# The build measurement scans and benches run; `just build` covers the servers.
+# Optimized CLI binary at target/release/reprise.
+build-release:
+    cargo build --release
+
 # Remove build artifacts (target/). The target dir is the largest disk consumer
 # in a Rust checkout; this is the space-reclaim recipe. Rebuild with `just build`.
 clean:
