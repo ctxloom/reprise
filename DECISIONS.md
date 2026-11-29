@@ -2381,3 +2381,42 @@ evicts all 109 (15,517,493 bytes) and writes generation `g1935f29f3ee80e69`. A w
 every scan is then cold, never wrong. Within one generation, entries for file contents that no
 longer exist (edited files) still accumulate until the next version bump. The switch to
 generation directories itself costs one cold scan.
+
+## D78 — Test routing by unit role; only all-test-body findings are test-only (2026-11-28)
+
+**The finding** (`out-design-test-routing/design.md`, measured at 327e303). The old rule had one
+bit, `is_test`, and two defects. Rust treated any attribute whose text contained `test` as a test
+marker, so `#[cfg_attr(test, mutants::skip)]` (73 attributes in ctxloom) and
+`#[cfg(feature = "test-support")]` sent production fns to the test section. And a testy path made
+every unit in it a test, so reprise's `tests/` helpers (`scan_with`, `family_member`, `git`) were
+filed with arrange-act-assert repetition. A duplicated test body is expected; a duplicated helper
+or fixture is the same missing-helper refactor a production clone asks for.
+
+**Decision.** `testrole::UnitRole { Production, TestSupport, TestBody }` (serialized kebab-case)
+replaces `is_test` on `Unit`, `RawUnit`, `IrUnit` and `UnitWire`, and is reported as
+`members[].role`. A finding is test-only (`testrole::is_test_finding`) when **every** member is a
+`TestBody`; there is no config key for the rule. Rust (`frontend/rust.rs::unit_role`): a body is a
+fn with an outer attribute whose path ends in `test`, `bench`, `rstest` or `test_case`; support is
+any other fn in a testy directory, a `*.test.rs`/`tests.rs` file, or under an enclosing
+`cfg(..test..)` (outside `not(..)`) or a file-level `#![cfg(test)]`. The name plays no part. The
+Rust/Python/Go historical profiles delegate to the frontends, deleting three duplicated
+classifiers. Other languages map their existing predicate to `TestBody`, so their routing is
+unchanged; their body/support split is per-language follow-up work with no labels to measure it.
+`check` rebuilds an inconsistent-update member with the role the base scan stored in the
+base-state snapshot (`BaselineMember::role`), not a guessed `Production`.
+`stats.unit_roles { production, test_support, test_body }` replaces `stats.test_units`.
+`EXTRACTION_VERSION` 10 → 11 (the role is cached).
+
+**Measured** (`out-precision-2/u1-eval.txt`, capped scans of the baseline tree and ctxloom
+328f9f3 against release/0.8 at 58fc4b4): **0 of 604 labelled groups change** section, tier or
+prominence. Unlabelled: self-scan main 293 → 323 (the `tests/` helpers), test section 160 → 130,
+api 15 → 18; ctxloom main 1577 → 1592 (5 of them production fns rescued from the `cfg_attr`
+misfire), test 2011 → 1996, api 566 → 569. Roles: reprise 1057 / 154 / 504, ctxloom
+6458 / 5526 / 6609 (production / support / body). The routing rule was chosen over routing all
+test code (`context`), which would move 54 labelled strong helper groups out of main.
+bench-mutations unchanged in every class.
+
+**Limits.** A `#[cfg(test)] mod fakes;` declared in another file under no naming convention is
+classified `Production` (about 15 such mods in ctxloom, estimate by grep). Its routing is
+unaffected (support and production both stay in main); only the label is wrong. Fixing it needs a
+cross-file pass, which per-file extraction caching rules out.

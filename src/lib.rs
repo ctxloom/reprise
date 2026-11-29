@@ -1174,10 +1174,7 @@ pub fn scan_source(
                         inline_chain: None,
                         members: vec![mem(ua, r.tok_a), mem(ub, r.tok_b)],
                     },
-                    config
-                        .tests
-                        .route
-                        .is_test_finding([units[ua].role, units[ub].role]),
+                    testrole::is_test_finding([units[ua].role, units[ub].role]),
                 ));
             }
         }
@@ -1197,13 +1194,9 @@ pub fn scan_source(
 
     // ---- assemble, apply test policy, rank ----
     let mut main: Vec<Group> = Vec::new();
-    // Test-only finding (spec §5.1, `[tests] route`): every member is routed test code.
-    let all_test = |members: &[usize]| {
-        config
-            .tests
-            .route
-            .is_test_finding(members.iter().map(|&i| units[i].role))
-    };
+    // Test-only finding (spec §5.1): every member is a test body.
+    let all_test =
+        |members: &[usize]| testrole::is_test_finding(members.iter().map(|&i| units[i].role));
 
     let mut test_groups: Vec<Group> = Vec::new();
     let push_policied =
@@ -1231,7 +1224,7 @@ pub fn scan_source(
             .get(&(r.file.as_path(), r.unit_name.as_str()))
             .copied()
             .unwrap_or_default();
-        let is_test_repeat = config.tests.route.is_test_finding([repeat_role]);
+        let is_test_repeat = testrole::is_test_finding([repeat_role]);
         // Report gate (D73): a run whose ONE repetition is tiny, or which is a
         // single-statement literal table, is not an actionable internal repeat. Counted,
         // never silent. The fold already happened — this only drops the finding.
@@ -1492,7 +1485,7 @@ fn rank(groups: &mut [Group], prefix: &str) {
 /// internal-repeat test-policy lookup in `scan()`, which used to re-run `units.iter().any(...)`
 /// per repeat (O(repeats × units); dominated the assemble phase at kernel scale). Built once in
 /// O(units), O(1) per lookup. Two units sharing a (file, name) keep the higher role
-/// (`TestBody` > `TestSupport`), so `route.takes(role)` answers "does any such unit count";
+/// (`TestBody` > `TestSupport`), so the stored role is a body exactly when some such unit is;
 /// production keys are absent (lookup default). `skip` (no repeats to look up) avoids the build.
 fn test_unit_role_index(units: &[Unit], skip: bool) -> HashMap<(&Path, &str), testrole::UnitRole> {
     let mut idx: HashMap<(&Path, &str), testrole::UnitRole> = HashMap::new();
@@ -1582,15 +1575,10 @@ mod tests {
 
     /// The original O(units) per-lookup scan, kept only as the
     /// differential-test oracle for `test_unit_role_index`.
-    fn brute_is_test_repeat(
-        units: &[Unit],
-        route: testrole::TestRoute,
-        file: &Path,
-        name: &str,
-    ) -> bool {
+    fn brute_is_test_repeat(units: &[Unit], file: &Path, name: &str) -> bool {
         units
             .iter()
-            .any(|u| u.file == file && u.name == name && route.takes(u.role))
+            .any(|u| u.file == file && u.name == name && u.role == testrole::UnitRole::TestBody)
     }
 
     #[test]
@@ -1623,17 +1611,15 @@ mod tests {
                 .collect();
 
             let index = test_unit_role_index(&units, false);
-            for route in [testrole::TestRoute::Body, testrole::TestRoute::Context] {
-                // Every (file, name) combination that appears anywhere, not just
-                // among the generated units — exercises misses as well as hits.
-                for file in &files {
-                    for name in &names {
-                        let path = Path::new(file.as_str());
-                        let expected = brute_is_test_repeat(&units, route, path, name);
-                        let role = index.get(&(path, name.as_str())).copied();
-                        let actual = route.is_test_finding([role.unwrap_or_default()]);
-                        assert_eq!(actual, expected, "seed {seed} file {file} name {name}");
-                    }
+            // Every (file, name) combination that appears anywhere, not just
+            // among the generated units — exercises misses as well as hits.
+            for file in &files {
+                for name in &names {
+                    let path = Path::new(file.as_str());
+                    let expected = brute_is_test_repeat(&units, path, name);
+                    let role = index.get(&(path, name.as_str())).copied();
+                    let actual = testrole::is_test_finding([role.unwrap_or_default()]);
+                    assert_eq!(actual, expected, "seed {seed} file {file} name {name}");
                 }
             }
         }

@@ -1142,3 +1142,42 @@ fn git_stdout(dir: &Path, args: &[&str]) -> String {
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
+
+/// The inconsistent-update finding rebuilds its members from the base-state snapshot, which
+/// carries each member's role: a drifted family of test helpers reports as `TestSupport`, not
+/// as production code.
+#[test]
+fn inconsistent_update_members_carry_their_base_role() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let in_cfg_test = |src: String| format!("#[cfg(test)]\nmod helpers {{\n{src}\n}}\n");
+    for n in 0..3 {
+        fs::write(root.join(format!("m{n}.rs")), in_cfg_test(family_member(n))).unwrap();
+    }
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "baseline"]);
+    let edited = family_member(0)
+        .replace("total", "running_sum")
+        .replace("90", "77");
+    fs::write(root.join("m0.rs"), in_cfg_test(edited)).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    let iu: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == "inconsistent-update")
+        .collect();
+    assert_eq!(iu.len(), 1, "{:#?}", report.findings);
+    assert!(
+        iu[0]
+            .group
+            .members
+            .iter()
+            .all(|m| m.role == reprise::testrole::UnitRole::TestSupport),
+        "{:#?}",
+        iu[0].group.members
+    );
+}

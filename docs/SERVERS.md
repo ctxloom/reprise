@@ -49,7 +49,7 @@ Two consumers, two surfaces, **one substrate**:
 **One report model, all formats project from it.**
 - `Group { id, tier, prominence, fingerprint, token_count, value, divergence, template: Option<String>,
   inline_chain, members: Vec<Member> }` (`src/report.rs:129`); `Member { file, lang, name,
-  line_span: (u32,u32), parse_degraded }` (`src/report.rs:105`); `Tier` (8 variants,
+  line_span: (u32,u32), parse_degraded, role }` (`src/report.rs:105`); `Tier` (8 variants,
   `src/report.rs:11`); `CheckFinding { kind, fails, group, touched, untouched,
   trend: Option<(f64,f64)> }` (`src/check.rs:149`).
 - `similarity = 1 - divergence` (derived at render). `template` is a **rendered String**

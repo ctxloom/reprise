@@ -39,6 +39,9 @@ pub struct BaselineMember {
     pub file: String,
     pub name: String,
     pub line_span: (u32, u32),
+    /// The member's unit role at the base ref, so `check` rebuilds a base-side member with
+    /// the role the base scan computed rather than guessing one.
+    pub role: crate::testrole::UnitRole,
 }
 
 /// Root-relative slash-separated rendering of a member path.
@@ -64,6 +67,7 @@ fn entry_of(group: &Group, section: &str, root: &Path) -> BaselineEntry {
                 file: relative_file(&m.file, root),
                 name: m.name.clone(),
                 line_span: m.line_span,
+                role: m.role,
             })
             .collect(),
     }

@@ -92,7 +92,7 @@ normalizer.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `mode` | string | `"separate"` | Test-code policy (spec §5.1). `separate`: tests get their own report section and never fail CI. `exclude`: tests are dropped entirely. `normal`: tests are treated like production code. Test-vs-production findings are always reported normally regardless. |
+| `mode` | string | `"separate"` | Test-code policy (spec §5.1). `separate`: test-only findings get their own report section and never fail CI. `exclude`: test-only findings are dropped entirely. `normal`: they are treated like production code. A finding is test-only when **every** member is a test body (`members[].role = "test-body"`: a fn the harness runs, e.g. Rust `#[test]`/`#[tokio::test]`/`#[bench]`/`#[rstest]`/`#[test_case]`, Go `TestX` in `_test.go`). Duplicated test helpers and fixtures (`test-support`: other code in a test context such as a `cfg(test)` module, a `foo.test.rs`/`tests.rs` file or a `tests/` directory), and any group mixing them with bodies or production code, stay in the main report. |
 
 ## `[retrieval]`
 

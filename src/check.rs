@@ -549,7 +549,7 @@ pub fn run(
                     name: bm.name.clone(),
                     line_span,
                     parse_degraded: false,
-                    role: crate::testrole::UnitRole::Production,
+                    role: bm.role,
                 };
                 if is_touched {
                     touched_accepts &= unit.is_some_and(|u| u.accept_drift);
@@ -933,6 +933,7 @@ deleted file mode 100644
             file: "src/a.rs".into(),
             name: name.into(),
             line_span: span,
+            role: crate::testrole::UnitRole::Production,
         }
     }
 

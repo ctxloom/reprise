@@ -10,7 +10,7 @@ use common::unit_roles;
 use reprise::config::Config;
 use reprise::lang::Lang;
 use reprise::report::ScanReport;
-use reprise::testrole::{TestRoute, UnitRole};
+use reprise::testrole::UnitRole;
 use std::fs;
 use tempfile::TempDir;
 
@@ -146,20 +146,6 @@ fn cfg_attr_test_on_production_code_is_production() {
         &Config::default(),
     );
     assert_eq!(section_of(&r, &["confirm_a", "confirm_b"]), "main");
-}
-
-#[test]
-fn context_route_sends_helpers_to_the_test_section() {
-    let mut cfg = Config::default();
-    cfg.tests.route = TestRoute::Context;
-    let r = scan_files(
-        &[
-            ("src/a.rs", in_cfg_test_mod(&body("helper_a", ""))),
-            ("src/b.rs", in_cfg_test_mod(&body("helper_b", ""))),
-        ],
-        &cfg,
-    );
-    assert_eq!(section_of(&r, &["helper_a", "helper_b"]), "test");
 }
 
 #[test]

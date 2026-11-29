@@ -202,7 +202,7 @@ impl Frontend for Rust {
     }
 
     /// A Rust test body is a fn carrying a test-harness attribute (`#[test]`, `#[tokio::test]`,
-    /// `#[bench]`, `#[rstest]`, `#[test_case]` — [`crate::testrole::rust_attr_is_test_marker`]).
+    /// `#[bench]`, `#[rstest]`, `#[test_case]` — [`rust_attr_is_test_marker`]).
     /// Any other fn in a test context is test support: a testy path component, a `foo.test.rs` /
     /// `tests.rs` file, or an enclosing item (the fn included) under a `cfg(test)`-style
     /// attribute. The fn's name plays no part: the Rust harness runs attributes, not names.
@@ -213,14 +213,13 @@ impl Frontend for Rust {
         _name: &str,
         path: &std::path::Path,
     ) -> crate::testrole::UnitRole {
-        use crate::testrole as tr;
-        let body = tr::rust_outer_attrs(node, src)
+        let body = rust_outer_attrs(node, src)
             .iter()
-            .any(|a| tr::rust_attr_is_test_marker(a));
+            .any(|a| rust_attr_is_test_marker(a));
         let context = crate::lang::path_is_testy(path)
-            || tr::rust_path_is_test_file(path)
-            || tr::rust_in_cfg_test(node, src);
-        tr::UnitRole::from_evidence(body, context)
+            || rust_path_is_test_file(path)
+            || rust_in_cfg_test(node, src);
+        crate::testrole::UnitRole::from_evidence(body, context)
     }
 }
 
@@ -563,6 +562,205 @@ fn lower_closure(
         .child_by_field_name("body")
         .and_then(|b| fe.lower_node(b, Some("body"), src, log));
     make_lambda(params, body, field, span)
+}
+
+// ---- Test role: attributes and `cfg` predicates (`unit_role`) -----------------------------
+
+/// The path of an outer/inner attribute's text (`#[tokio::test(flavor = "x")]` →
+/// `tokio::test`), or None when the text is not an attribute.
+fn attr_path(text: &str) -> Option<&str> {
+    let t = text.trim();
+    let t = t.strip_prefix("#!").or_else(|| t.strip_prefix('#'))?;
+    let t = t.trim_start().strip_prefix('[')?.trim_start();
+    let end = t
+        .find(|c: char| c == '(' || c == ']' || c == '=' || c.is_whitespace())
+        .unwrap_or(t.len());
+    Some(&t[..end])
+}
+
+/// Is this attribute a test-harness marker — one that makes the fn a test or benchmark the
+/// harness runs? The path's last segment is `test` (`#[test]`, `#[tokio::test]`,
+/// `#[sqlx::test]`, `#[test_log::test]`), `bench`, `rstest`, or `test_case`. `cfg`/`cfg_attr`
+/// never are: `#[cfg_attr(test, mutants::skip)]` sits on production fns.
+fn rust_attr_is_test_marker(text: &str) -> bool {
+    let Some(path) = attr_path(text) else {
+        return false;
+    };
+    let last = path.rsplit("::").next().unwrap_or(path);
+    matches!(last, "test" | "bench" | "rstest" | "test_case")
+}
+
+/// Does this attribute compile its item only in test builds (or as test support)? True for a
+/// `cfg` whose predicate mentions the `test` option outside a `not(..)`: `#[cfg(test)]`,
+/// `#[cfg(all(test, unix))]`, `#[cfg(any(test, feature = "test-support"))]`. False for
+/// `#[cfg(not(test))]`, `#[cfg(feature = "test-support")]` (a string, not the option) and every
+/// `cfg_attr`, which changes attributes, not whether the item exists.
+fn rust_attr_is_cfg_test(text: &str) -> bool {
+    if attr_path(text) != Some("cfg") {
+        return false;
+    }
+    // Tokenize the predicate: identifiers and single punctuation chars; strings are dropped.
+    let mut toks: Vec<&str> = Vec::new();
+    let mut rest = text.trim();
+    while let Some(c) = rest.chars().next() {
+        if c == '"' {
+            let end = rest[1..].find('"').map_or(rest.len(), |e| e + 2);
+            rest = &rest[end..];
+        } else if c.is_ascii_alphanumeric() || c == '_' {
+            let end = rest
+                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .unwrap_or(rest.len());
+            toks.push(&rest[..end]);
+            rest = &rest[end..];
+        } else {
+            if !c.is_whitespace() {
+                toks.push(&rest[..c.len_utf8()]);
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    // Paren levels, each marked by whether it opened a `not(`.
+    let mut nots: Vec<bool> = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match *t {
+            "(" => nots.push(i > 0 && toks[i - 1] == "not"),
+            ")" => {
+                nots.pop();
+            }
+            // The `test` option (not a `test = ..` key), inside the cfg's own parens and
+            // outside every `not(..)`.
+            "test"
+                if toks.get(i + 1) != Some(&"=")
+                    && !nots.is_empty()
+                    && !nots.iter().any(|&n| n) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The outer attributes directly attached to `node` (its run of preceding `attribute_item`
+/// siblings; doc comments in the run are skipped).
+fn rust_outer_attrs<'a>(node: tree_sitter::Node<'a>, src: &'a str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut prev = node.prev_named_sibling();
+    while let Some(sib) = prev {
+        match sib.kind() {
+            "attribute_item" => out.push(sib.utf8_text(src.as_bytes()).unwrap_or_default()),
+            "line_comment" | "block_comment" => {}
+            _ => break,
+        }
+        prev = sib.prev_named_sibling();
+    }
+    out
+}
+
+/// Is `node` inside a test-only `cfg` scope: an enclosing item (itself included — `mod`,
+/// `impl`, `fn`, `trait`) carrying a `cfg(test)`-style outer attribute, or a file whose inner
+/// attributes include `#![cfg(test)]`?
+fn rust_in_cfg_test(node: tree_sitter::Node, src: &str) -> bool {
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if rust_outer_attrs(n, src)
+            .iter()
+            .any(|a| rust_attr_is_cfg_test(a))
+        {
+            return true;
+        }
+        if n.kind() == "source_file" {
+            let mut c = n.walk();
+            return n.named_children(&mut c).any(|ch| {
+                ch.kind() == "inner_attribute_item"
+                    && rust_attr_is_cfg_test(ch.utf8_text(src.as_bytes()).unwrap_or_default())
+            });
+        }
+        cur = n.parent();
+    }
+    false
+}
+
+/// Rust file-name conventions for a file that holds only test code: a `foo.test.rs` sibling
+/// loaded with `#[cfg(test)] #[path = "foo.test.rs"] mod tests;`, or the `tests.rs` file of a
+/// `mod tests;`. The parent's `#[cfg(test)]` is in another file, so the name is the only
+/// signal extraction sees.
+fn rust_path_is_test_file(path: &std::path::Path) -> bool {
+    let fname = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or_default();
+    fname.ends_with(".test.rs") || fname == "tests.rs"
+}
+
+#[cfg(test)]
+mod test_role_tests {
+    use super::*;
+
+    #[test]
+    fn harness_markers_are_test_bodies() {
+        for a in [
+            "#[test]",
+            "#[tokio::test]",
+            "#[tokio::test(flavor = \"multi_thread\")]",
+            "#[sqlx::test]",
+            "#[test_log::test]",
+            "#[bench]",
+            "#[rstest]",
+            "#[test_case(1, 2)]",
+        ] {
+            assert!(rust_attr_is_test_marker(a), "{a}");
+        }
+    }
+
+    #[test]
+    fn cfg_and_cfg_attr_are_never_harness_markers() {
+        for a in [
+            "#[cfg(test)]",
+            "#[cfg_attr(test, mutants::skip)]",
+            "#[cfg(feature = \"test-support\")]",
+            "#[allow(dead_code)]",
+            "#[must_use]",
+            "#[testing::fixture]",
+        ] {
+            assert!(!rust_attr_is_test_marker(a), "{a}");
+        }
+    }
+
+    #[test]
+    fn cfg_test_predicates() {
+        for a in [
+            "#[cfg(test)]",
+            "#[cfg(all(test, unix))]",
+            "#[cfg(any(test, feature = \"test-support\"))]",
+            "#![cfg(test)]",
+            "#[cfg( test )]",
+        ] {
+            assert!(rust_attr_is_cfg_test(a), "{a}");
+        }
+        for a in [
+            "#[cfg(not(test))]",
+            "#[cfg(all(unix, not(test)))]",
+            "#[cfg(feature = \"test\")]",
+            "#[cfg(feature = \"test-support\")]",
+            "#[cfg_attr(test, mutants::skip)]",
+            "#[test]",
+            "#[cfg(unix)]",
+        ] {
+            assert!(!rust_attr_is_cfg_test(a), "{a}");
+        }
+    }
+
+    #[test]
+    fn test_file_names() {
+        use std::path::Path;
+        assert!(rust_path_is_test_file(Path::new("src/foo.test.rs")));
+        assert!(rust_path_is_test_file(Path::new("src/foo/tests.rs")));
+        assert!(!rust_path_is_test_file(Path::new("src/foo.rs")));
+        assert!(!rust_path_is_test_file(Path::new("src/contest.rs")));
+        assert!(!rust_path_is_test_file(Path::new("src/test_util.rs")));
+    }
 }
 
 #[cfg(test)]

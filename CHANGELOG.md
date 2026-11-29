@@ -36,6 +36,14 @@ The initial implementation, built in four phases against the Rev 9 spec
   never gate `check`, are SARIF level `note`, and are counted apart in the summary
   line. `stats.regions_substantial` is replaced by `stats.micro_by_tier`.
 
+- **Test routing by role (D78).** Every member carries `role`: `production`,
+  `test-support` or `test-body`. Only a finding whose every member is a test body goes to
+  the test section; duplicated test helpers and fixtures stay in the main report. Rust
+  classifies by harness attribute (`#[test]`, `#[tokio::test]`, `#[bench]`, `#[rstest]`,
+  `#[test_case]`) and test context (`cfg(test)` scope, `foo.test.rs`/`tests.rs`, `tests/`),
+  so `#[cfg_attr(test, …)]` on production code no longer marks it as a test.
+  `stats.unit_roles { production, test_support, test_body }` replaces `stats.test_units`.
+
 ### Report
 - **Templates show every compared position (D76).** A labelled node with a subtree (a
   macro invocation, a pattern) renders its children as `label(child, …)`, so holes inside
