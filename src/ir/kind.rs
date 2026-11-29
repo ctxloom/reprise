@@ -1,39 +1,9 @@
-//! The canonical IR node-set (`docs/SIMILARITY-IR.md` §5) — a **closed, versioned**
+//! The canonical IR node-set (`docs/SIMILARITY-IR.md` §5) — a **closed**
 //! vocabulary (the CodeQL `dbscheme` discipline, §12.1). Under D-IR-1(a) the IR
 //! reuses `NormNode`'s shape, so a "kind" is just one of these strings; frontends
-//! lower into them and the language-agnostic algorithms match on them.
-//!
-//! `SCHEME_VERSION` bumps on any change to this set — it feeds the cache key the
-//! same way `FINGERPRINT_SCHEME`/`EXTRACTION_VERSION` do (D19/D30), because the
-//! vocabulary *is* the canonical form.
-
-/// Bumps on any change to the canonical vocabulary **or lowering** (feeds the cache key,
-/// D19/D30) — a warm cache must never serve a tree from an older canonical form. Bumped
-/// for the P1 parity build-out: Go frontend, Branch guard-folding + flatten, keep-list,
-/// aug-assign/desugars, iteration-protocol + loop-exit passes, fold, destructure binds.
-/// Bumped to 3 for the relational-boolean-normalization batch — Family B desugars Go
-/// `i++`/`i--` and `+=`/`-=`/… through the `AugAssign` path (moves the Go canonical tree).
-/// Bumped to 4 for the canonical-IR pass correctness batch — the loop/recursion/guard
-/// canonicalizers stop over-matching (nested-loop iterator retarget, non-tail recursion,
-/// arity-mismatch reassignment, non-breaking counter guards) and fold loop-exit to a
-/// fixpoint, so several constructs' canonical output (and merkle fingerprint) shifts.
-/// Bumped to 5 for the canonicalization-correctness batch — a pure-atomic Python guard nest
-/// now merges with the language's `and` token (not a hardcoded `&&`), the counter-loop
-/// iteration rewrite's liveness check became function-scoped (a counter used after its
-/// enclosing block no longer wrongly rewrites), and cycle-break temps are minted disjoint from
-/// existing `__mt{n}` names — each shifting its construct's canonical output (merkle fingerprint).
-/// Bumped to 6 for the Go `for true {}` convergence — a bare `true` condition is now recognized as
-/// the infinite-loop core (no break-guard, mirroring `while true`), so `for true {}` lowers
-/// identically to `for {}` and their canonical output (merkle fingerprint) converges.
-/// Bumped to 7 for two IR-frontend lowering fixes that shift canonical output: (1) a Go `switch`
-/// `default` case written before a later `case` is now ordered LAST in the `Branch` (a guard-less
-/// arm is the "always matches" else, so a mid-list default made later real cases dead arms), so a
-/// `default`-first switch converges with the semantically-identical `default`-last form; (2) a Rust
-/// open-start range `..b` now labels `b` as `@right` (the end operand), tracked by the `..`/`..=`
-/// operator position rather than "first named child" — previously `b` was mislabelled `@left`.
-/// Bumped to 8 for D90: a Go `if`/`switch` initializer lowers to `Block{ init; Branch }`
-/// instead of being dropped, so every Go unit with one moves its canonical output.
-pub const SCHEME_VERSION: u32 = 8;
+//! lower into them and the language-agnostic algorithms match on them. The cache
+//! key needs no vocabulary version: this file is under `src/`, so the extraction
+//! source hash (D91) moves with any change to the set.
 
 // ---- structural ----
 pub const UNIT: &str = "Unit";

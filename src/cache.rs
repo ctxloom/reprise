@@ -1,12 +1,12 @@
-//! Version-keyed on-disk cache (spec §4, DECISIONS.md D8/D19/D77): bincode files
+//! Version-keyed on-disk cache (spec §4, DECISIONS.md D8/D19/D77/D91): bincode files
 //! under `<root>/.reprise/cache/g<generation>/`, one per source file, named by
-//! xxh3-128 of (relative path ‖ file content ‖ fingerprint scheme ‖ tool
-//! version ‖ grammar crate versions ‖ extraction-relevant config). A tool or
-//! grammar upgrade changes every key and thereby invalidates the whole index;
-//! stale fingerprints must never feed baseline or drift comparisons (§12). The
-//! generation directory is named by the version legs alone ([`VersionLegs`]), so a
-//! scan deletes every other generation ([`evict_stale`]) and an upgrade never
-//! strands the old cache on disk.
+//! xxh3-128 of (relative path ‖ file content ‖ extraction source hash ‖
+//! extraction-relevant config). The source hash ([`EXTRACTION_HASH`]) covers the code
+//! and the grammars that extraction runs, so a binary built from different sources
+//! never reads another's entries, and stale fingerprints never feed baseline or drift
+//! comparisons (§12). The generation directory is named by the version legs alone
+//! ([`VersionLegs`]), so a scan deletes every other generation ([`evict_stale`]) and a
+//! rebuild never strands the old cache on disk.
 //!
 //! Correctness contract: a cache hit is byte-identical to a cold extraction
 //! (asserted by tests/check_baseline.rs). Writes are best-effort — a
@@ -17,82 +17,14 @@ use crate::unit::FileUnits;
 use std::path::{Path, PathBuf};
 use xxhash_rust::xxh3::xxh3_128;
 
-/// Grammar crate versions, keyed into every cache entry (spec §4). Kept as a
-/// hardcoded constant list adjacent to the Cargo.toml pins because Cargo does
-/// not expose dependency versions at build time (D19); update alongside any
-/// grammar bump — the pinned versions are load-bearing (DECISIONS.md D9).
-///
-/// **The bump ritual (SP4 — `docs/sp4-grammar-lift-plan.md` §6).** These pins are
-/// one leg of a triad that makes a grammar bump *loud, not silent*: (1) this list
-/// keys the cache so a bump invalidates every stale fingerprint; (2) the frontend
-/// conformance gate (`crate::frontend::frontend_table` + `every_referenced_construct_
-/// exists_in_the_linked_grammar`) asserts every dispatched (kind, field) still exists
-/// in the linked grammar — a rename fails loudly, naming the dead construct; (3) the
-/// `grammar-*.snap` / `unmapped-*.snap` snapshots turn any grammar-surface change into
-/// a reviewable diff. So when bumping a grammar crate: bump the Cargo.toml pin AND this
-/// string → run `just test` → the gate stays green (no drift) or fails naming the dead
-/// construct, and the schema snapshots diff. Regenerate a *reviewed* diff with
-/// `UPDATE_GRAMMAR_SNAPSHOTS=1 cargo test`, and only bump `ir::kind::SCHEME_VERSION` if
-/// the canonical form *legitimately* moved.
-///
-/// `tree-sitter` (the runtime, which executes every grammar) is pinned at the **resolved
-/// patch** `0.26.10`, not the minor `0.26` — a patch bump can change parsing behaviour, so
-/// it must move the cache key too (parity with the fully-patch-pinned grammar crates).
-pub const GRAMMAR_VERSIONS: &[&str] = &[
-    "tree-sitter/0.26.10",
-    "tree-sitter-rust/0.24.2",
-    "tree-sitter-python/0.25.0",
-    "tree-sitter-typescript/0.23.2",
-    "tree-sitter-go/0.25.0",
-    "tree-sitter-kotlin-ng/1.1.0",
-    "tree-sitter-c/0.24.2",
-];
-
-/// Extraction-logic version: bump on ANY change to what `FileUnits` contains
-/// for identical input (normalization passes, fold findings, suppression
-/// rules) that does not already bump `FINGERPRINT_SCHEME`. Discovered the
-/// hard way in M4a: the D30 dispatch-arm suppression changed cached repeats
-/// while every key component stayed put, so warm scans served pre-D30
-/// findings (D30 note).
-///
-/// v3: TS `const f = () => …` / `= function () {…}` are now extracted as units
-/// (`binding_unit`, D43), so TS files' FileUnits changed with no other key move.
-///
-/// v4: the IR extraction path now produces inline-expanded variant units (spec §5.4)
-/// and stores the pre-abstraction lowered tree in `raw_trees` (was the canonical
-/// tree), so IR `FileUnits` changed while the plain-unit canonical form (and thus
-/// `ir::kind::SCHEME_VERSION`) stayed put — a one-time global cache regen.
-///
-/// v5: extraction now caps CST-recursion depth at `normalize::MAX_EXTRACTION_DEPTH` (the
-/// untrusted-input stack-overflow guard), truncating over-deep subtrees and flagging the
-/// unit `parse_degraded`. Pathologically-deep files that *crashed* before can have no valid
-/// cached artifact, but a file nesting between the cap and the (higher) pre-fix overflow
-/// cliff previously extracted a *full* tree and now extracts a truncated one — so its cached
-/// FileUnits could differ from a cold re-extraction. Bumped to keep the D19 hit-≡-cold
-/// invariant: a one-time global cache regen.
-///
-/// v6: correctness fixes to the HISTORICAL per-language normalizers change their canonical
-/// output for affected units — Go grouped parameters/`var`/`const` names (`func f(a, b int)`,
-/// `var a, b int`) are now fully counted/declared instead of first-only (fixing a mislowered
-/// grouped-param recursion and mis-abstracted trailing names); the TS switch `break` inside a
-/// loop is no longer rewritten as the loop's `return`; and TS/Python/Kotlin recursion lowering
-/// no longer descends into nested closures/local functions (which produced a `continue` outside
-/// any loop). The IR node-set is unchanged (so `ir::kind::SCHEME_VERSION` stays put), but these
-/// historical fingerprints move, so the cache must invalidate: a one-time global cache regen.
-///
-/// v10: the cached `InternalRepeat` carries the run's `period` and literal dominance (D73).
-/// Versions 7–9 are skipped: the measurement prototype of that change used them, so caches
-/// written at those versions with other `InternalRepeat` layouts exist in measured corpora.
-/// v11: units carry a `UnitRole` (production / test body / test support) in place of a test
-/// flag, and Rust classifies by harness attribute, `cfg(test)` scope and `.test.rs` file name;
-/// Rust macro token trees keep their operator tokens (`assert!(!x)` ≠ `assert!(x)`).
-/// v12: the `normalize.normalizer` setting is gone (Rust, Python, Go and C always lower to the
-/// IR; TypeScript and Kotlin through their profiles), so the key drops the normalizer bytes;
-/// the inliner's call-site projection reads Kotlin's body block (D84).
-/// v13: Rust `&mut x` lowers with its own operator label (D86); IR locals are numbered per
-/// binding, not per name (D87).
-/// v14: a Go `if`/`switch` initializer is lowered, scoped to its statement (D90).
-pub const EXTRACTION_VERSION: u32 = 14;
+/// The extraction source hash (D91): xxh3-128 of every file under `src/` and the
+/// `tree-sitter*` package versions in `Cargo.lock`, computed by `build.rs`
+/// (`build/source_hash.rs`). Any change to the code or the grammars that extraction runs
+/// moves it, so a cache entry is only ever read by a binary built from the sources that
+/// wrote it. A grammar bump therefore needs no edit here; the frontend conformance gate
+/// and the `grammar-*.snap` / `unmapped-*.snap` snapshots make it loud
+/// (`docs/sp4-grammar-lift-plan.md` §6).
+pub const EXTRACTION_HASH: &str = env!("REPRISE_EXTRACTION_HASH");
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
@@ -101,17 +33,8 @@ pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
     buf.push(0);
     buf.extend_from_slice(content.as_bytes());
     buf.push(0);
-    buf.extend_from_slice(&EXTRACTION_VERSION.to_le_bytes());
-    buf.extend_from_slice(&crate::fingerprint::FINGERPRINT_SCHEME.to_le_bytes());
-    buf.extend_from_slice(env!("CARGO_PKG_VERSION").as_bytes());
-    buf.push(0);
-    for v in GRAMMAR_VERSIONS {
-        buf.extend_from_slice(v.as_bytes());
-        buf.push(0);
-    }
-    // Extraction-relevant config: anything that changes FileUnits content. The IR
-    // vocabulary version rides along so a canonical-form change busts it.
-    buf.extend_from_slice(&crate::ir::kind::SCHEME_VERSION.to_le_bytes());
+    VersionLegs::current().write(&mut buf);
+    // Extraction-relevant config: anything that changes FileUnits content.
     for lit in &cfg.normalize.literal_keep {
         buf.extend_from_slice(lit.as_bytes());
         buf.push(1);
@@ -123,41 +46,26 @@ pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
 
 /// The version legs every cached artifact depends on: the per-file cache key, the cache's
 /// generation directory, and `check`'s base-state snapshot key all fold exactly these. Held
-/// as a struct so each keying is unit-testable leg by leg.
+/// as a struct so each keying is unit-testable leg by leg. The source hash subsumes every
+/// other version a leg could carry (the fingerprint scheme, the IR vocabulary, the grammar
+/// versions), because each is defined under `src/` or in `Cargo.lock`.
 #[derive(Clone)]
-pub(crate) struct VersionLegs<'a> {
-    pub(crate) extraction: u32,
-    pub(crate) fingerprint_scheme: u32,
-    pub(crate) pkg_version: &'a str,
-    pub(crate) grammars: &'a [&'a str],
-    pub(crate) ir_scheme: u32,
+pub(crate) struct VersionLegs {
+    pub(crate) extraction: &'static str,
 }
 
-impl VersionLegs<'static> {
+impl VersionLegs {
     /// The legs this binary was built with.
     pub(crate) fn current() -> Self {
         VersionLegs {
-            extraction: EXTRACTION_VERSION,
-            fingerprint_scheme: crate::fingerprint::FINGERPRINT_SCHEME,
-            pkg_version: env!("CARGO_PKG_VERSION"),
-            grammars: GRAMMAR_VERSIONS,
-            ir_scheme: crate::ir::kind::SCHEME_VERSION,
+            extraction: EXTRACTION_HASH,
         }
     }
-}
 
-impl VersionLegs<'_> {
     /// Append every leg to `buf`, unambiguously delimited.
     pub(crate) fn write(&self, buf: &mut Vec<u8>) {
-        buf.extend_from_slice(&self.extraction.to_le_bytes());
-        buf.extend_from_slice(&self.fingerprint_scheme.to_le_bytes());
-        buf.extend_from_slice(self.pkg_version.as_bytes());
+        buf.extend_from_slice(self.extraction.as_bytes());
         buf.push(0);
-        for v in self.grammars {
-            buf.extend_from_slice(v.as_bytes());
-            buf.push(0);
-        }
-        buf.extend_from_slice(&self.ir_scheme.to_le_bytes());
     }
 
     /// The cache generation these legs name: every entry they could have written lives in
@@ -356,19 +264,14 @@ mod tests {
     }
 
     #[test]
-    fn generation_moves_with_every_version_leg_and_only_those() {
+    fn generation_moves_with_the_source_hash_and_only_it() {
         use super::VersionLegs;
         let base = VersionLegs::current();
-        const OTHER: &[&str] = &["tree-sitter/9.9.9-test"];
-        let mut legs = vec![base.clone(); 5];
-        legs[0].extraction += 1;
-        legs[1].fingerprint_scheme += 1;
-        legs[2].pkg_version = "0.0.0-test";
-        legs[3].grammars = OTHER;
-        legs[4].ir_scheme += 1;
-        for l in &legs {
-            assert_ne!(l.generation(), base.generation());
-        }
+        assert_eq!(base.extraction.len(), 32, "build.rs bakes 32 hex digits");
+        let mut other = base.clone();
+        other.extraction = "00000000000000000000000000000000";
+        assert_ne!(other.generation(), base.generation());
+        assert_eq!(VersionLegs::current().generation(), base.generation());
         // Config is not a leg (generation_dir takes none): scans under different
         // normalizers share one generation and never evict each other.
         let root = std::path::Path::new("/r");
