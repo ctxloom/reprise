@@ -42,7 +42,7 @@ Two consumers, two surfaces, **one substrate**:
   (`src/check.rs:314`) are pure compute-and-return: **no `println!`, no `process::exit`**
   inside the lib. Reports are owned + `Serialize`.
 - `Config` is programmatically constructible — `Default` + all-public fields
-  (`src/config.rs:7`); `cache.enabled`, `cache.shared_root`, `thresholds.*`,
+  (`src/config.rs:7`); `cache.mode`, `cache.shared_root`, `thresholds.*`,
   `baseline.pinned` are the server knobs.
 - No global mutable state (only the `#[global_allocator]` — jemalloc on every target but Windows and macOS); concurrent scans are safe.
 

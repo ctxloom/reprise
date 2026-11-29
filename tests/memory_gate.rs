@@ -55,15 +55,15 @@ fn force_gate_overrides_the_reading_config_then_env() {
     // a parallel test setting REPRISE_MEMORY_FORCE_GATE would race the config
     // assertions.
     let mut cfg = Config::default();
-    cfg.memory.force_gate = "always".into();
+    cfg.memory.force_gate = reprise::config::ForceGate::Always;
     cfg.memory.budget_bytes = Some(1 << 60); // unreachable; "always" wins anyway
     assert!(memory::decide(&cfg).over);
 
-    cfg.memory.force_gate = "never".into();
+    cfg.memory.force_gate = reprise::config::ForceGate::Never;
     cfg.memory.budget_bytes = Some(1); // absurdly over budget; "never" wins anyway
     assert!(!memory::decide(&cfg).over);
 
-    cfg.memory.force_gate = "auto".into();
+    cfg.memory.force_gate = reprise::config::ForceGate::Auto;
     assert!(
         memory::decide(&cfg).over,
         "auto with a 1-byte budget must trip"
@@ -87,7 +87,7 @@ fn digests_exist_exactly_when_the_gate_is_over() {
     // Tier-2 join contract: digests exist exactly when a gate is over.
     let root = wild_root();
     let mut under = Config::default();
-    under.cache.enabled = false;
+    under.cache.mode = reprise::config::CacheMode::Off;
     let corpus = reprise::corpus_units(&root, &under).expect("under-gate corpus");
     assert!(
         !corpus.gate.over,
@@ -99,8 +99,8 @@ fn digests_exist_exactly_when_the_gate_is_over() {
     );
 
     let mut over = Config::default();
-    over.cache.enabled = false;
-    over.memory.force_gate = "always".into();
+    over.cache.mode = reprise::config::CacheMode::Off;
+    over.memory.force_gate = reprise::config::ForceGate::Always;
     let corpus = reprise::corpus_units(&root, &over).expect("over-gate corpus");
     assert!(corpus.gate.over);
     assert_eq!(
@@ -119,8 +119,8 @@ fn forced_gate_scan_spills_and_reports_it() {
     // observable in stats (which path ran, how much spilled) — measurements
     // need a live number, not an assumption.
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
-    cfg.memory.force_gate = "always".into();
+    cfg.cache.mode = reprise::config::CacheMode::Off;
+    cfg.memory.force_gate = reprise::config::ForceGate::Always;
     let report = reprise::scan(&wild_root(), &cfg).expect("forced-over-gate scan");
     let s = &report.stats;
     assert!(s.memory_gate_tripped, "forced gate must report as tripped");
@@ -142,7 +142,7 @@ fn forced_gate_scan_spills_and_reports_it() {
     // Under-gate control: same corpus, defaults — nothing spills, and the
     // gate decision is still observable.
     let mut under = Config::default();
-    under.cache.enabled = false;
+    under.cache.mode = reprise::config::CacheMode::Off;
     let control = reprise::scan(&wild_root(), &under).expect("under-gate scan");
     assert!(!control.stats.memory_gate_tripped);
     assert_eq!(control.stats.memory_spilled_trees, 0);

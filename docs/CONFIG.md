@@ -8,7 +8,9 @@ are ignored, missing keys fall back to the default.
 This document walks the **actual implemented config surface** (`src/config.rs`),
 which has drifted from the spec's `docs/PLAN.md` §9 in the ways called out below.
 Where a default differs from the spec, the governing `DECISIONS.md` entry is
-cited. The load path validates `[report] fail_on` at load time (a typo fails
+cited. Enumerated keys (`[tests] mode`, `[report] sarif_fingerprint`, `[memory] force_gate`,
+`[cache] mode`, `[retrieval] retriever`, `[normalize] normalizer`, `[report] literal_table_repeats`)
+reject an unknown value when the file is parsed, naming it. The load path also validates `[report] fail_on` at load time (a typo fails
 `scan`/`check` immediately with the valid-tier list, rather than only surfacing
 in CI — D31).
 
@@ -22,7 +24,7 @@ in CI — D31).
 | new `[retrieval]` section | `landmark_pairs`, `shared_landmarks_min`, `owner_pair_window` — tuning constants promoted to config so they can't hide behind rebuilds | D27 |
 | new `[normalize]` section | `literal_keep` — spec §5.2.5 keep-list, not tabulated in §9 — plus `normalizer`, the IR/historical selector (`"ir"` is the default since the §8 switchover) | — |
 | new `_ir` threshold twins | `min_unit_tokens_ir`, `histogram_min_votes_ir` — the IR trees are ~18% more compact, so the size and vote floors are per-normalizer | — |
-| new `[cache]` section | `enabled` — on-disk index toggle | D19 |
+| new `[cache]` section | `mode` (`per-file` / `off`), `base_state_entries` — the on-disk caches | D19, D77 |
 | new `[memory]` section | `budget_fraction`, `budget_bytes`, `force_gate`, `pack_dir` — the post-extraction spill gate; performance-only, never changes output | — |
 | `[scan] generated_paths` | spec §5.1 names these globs; §9's table only listed `generated_markers` | — |
 
@@ -74,7 +76,7 @@ normalizer.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `literal_keep` | list of strings | `["0", "1", "-1", ""]` | Literals whose identity is structural and are **not** abstracted to typed buckets. String literals compare by inner content, numeric literals by text. |
-| `normalizer` | string | `"ir"` | Which normalizer produces the canonical tree fed to matching. `"ir"` is the `src/frontend` + `src/ir` canonical IR — **the default** since the §8 switchover. `"historical"` is the per-language `src/lang` profile path, still supported and selectable. A **bounded** selector, unlike `[retrieval] retriever`: an unknown value (a typo like `"irr"`) fails at config load, so it can never silently fall through to the historical path. Languages without an IR frontend (TypeScript, Kotlin) fall back to the historical path even under `"ir"`. C is the converse — it is **IR-frontend-only**, so `"historical"` **refuses a scan** containing `.c`/`.h` files with an error naming the first one (select `"ir"`, or exclude those files); it never skips them silently. The IR trees are ~18% more compact, which is why the size and vote floors have per-normalizer `_ir` twins. This value enters the extraction cache key. |
+| `normalizer` | string | `"ir"` | Which normalizer produces the canonical tree fed to matching. `"ir"` is the `src/frontend` + `src/ir` canonical IR — **the default** since the §8 switchover. `"historical"` is the per-language `src/lang` profile path, still supported and selectable. An unknown value (a typo like `"irr"`) fails at config load, so it can never silently fall through to the historical path. Languages without an IR frontend (TypeScript, Kotlin) fall back to the historical path even under `"ir"`. C is the converse — it is **IR-frontend-only**, so `"historical"` **refuses a scan** containing `.c`/`.h` files with an error naming the first one (select `"ir"`, or exclude those files); it never skips them silently. The IR trees are ~18% more compact, which is why the size and vote floors have per-normalizer `_ir` twins. This value enters the extraction cache key. |
 
 ## `[report]`
 
@@ -85,14 +87,14 @@ normalizer.
 | `micro_near_tokens` | int | `60` | The same line for `near-normalized` groups (D75): a near group whose template is below this many tokens is micro unless it is replicated (`micro_near_replicas`). Calibrated on two Rust corpora (604 labels); unmeasured for other languages. `0` disables. Counted in `stats.micro_by_tier`. |
 | `micro_near_replicas` | int | `3` | Replication exemption for `micro_near_tokens`: a small near group with at least this many members spanning at least 2 files stays substantial — a pattern copied three times is a missing helper whatever its size. Replicas confined to one file do not count. |
 | `fail_on` | string | `"exact-normalized"` | Minimum tier that fails `check` (CI gate). Valid: `inconsistent-update`, `exact-normalized`, `internal-repeat`, `exact-region`, `near-normalized`, `inline-assisted`, or `none` (disables the gate). `api-profile` and `weak-similarity` **never** fail CI regardless. The `--fail-on` CLI flag overrides this. Validated at config load (D31). |
-| `sarif_fingerprint` | string | `"structural"` | Source of SARIF `partialFingerprints` (D28). `"structural"` sets a stable structural/template-hash key so a code-scanning alert survives cosmetic drift (recommended). `"line"` omits our key so GitHub falls back to `primaryLocationLineHash` (churns on every edit). |
+| `sarif_fingerprint` | `structural` \| `line` | `"structural"` | Source of SARIF `partialFingerprints` (D28). `"structural"` sets a stable structural/template-hash key so a code-scanning alert survives cosmetic drift (recommended). `"line"` omits our key so GitHub falls back to `primaryLocationLineHash` (churns on every edit). |
 | `literal_table_repeats` | string | `"drop"` | What to do with an `internal-repeat` finding that is a literal table: one statement per repetition whose repetitions differ only in literal values (`out.extend(N.to_le_bytes())` ×6). `"drop"`: not reported. `"report"`: reported as a substantial finding. `"micro"`: reported at `"prominence": "micro"` (ranked last, never gating `check`, SARIF `note`). A multi-statement literal-only run — an unrolled loop — is never a literal table. Counted in `stats.internal_repeats_literal_table` in every mode (D73). Validated at config load. |
 
 ## `[tests]`
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `mode` | string | `"separate"` | Test-code policy (spec §5.1). `separate`: test-only findings get their own report section and never fail CI. `exclude`: test-only findings are dropped entirely. `normal`: they are treated like production code. A finding is test-only when **every** member is a test body (`members[].role = "test-body"`: a fn the harness runs, e.g. Rust `#[test]`/`#[tokio::test]`/`#[bench]`/`#[rstest]`/`#[test_case]`, Go `TestX` in `_test.go`). Duplicated test helpers and fixtures (`test-support`: other code in a test context such as a `cfg(test)` module, a `foo.test.rs`/`tests.rs` file or a `tests/` directory), and any group mixing them with bodies or production code, stay in the main report. |
+| `mode` | `normal` \| `separate` \| `exclude` | `"separate"` | Test-code policy (spec §5.1). `separate`: test-only findings get their own report section and never fail CI. `exclude`: test-only findings are dropped entirely. `normal`: they are treated like production code. A finding is test-only when **every** member is a test body (`members[].role = "test-body"`: a fn the harness runs, e.g. Rust `#[test]`/`#[tokio::test]`/`#[bench]`/`#[rstest]`/`#[test_case]`, Go `TestX` in `_test.go`). Duplicated test helpers and fixtures (`test-support`: other code in a test context such as a `cfg(test)` module, a `foo.test.rs`/`tests.rs` file or a `tests/` directory), and any group mixing them with bodies or production code, stay in the main report. |
 
 ## `[retrieval]`
 
@@ -102,7 +104,7 @@ silently dropping true positives.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `retriever` | string | `"landmark"` | Candidate-generation retriever. **`"landmark"` is the only accepted value** — the §5.5.4 rare-peak constellation generator (the §7.4b rivalry winner). Validated at load: anything else is an error naming the accepted set, never a silent fallback. The bake-off's rivals (minhash-lsh, winnowing, sourcerer-rare) implement the same `matchtree::Retriever` trait but exist only bench-side, in `examples/bakeoff.rs`; they are not selectable here, because a key that accepts a name it then ignores is a config that lies. The key stays a string so a future retriever can register without a schema break. Post-fingerprint → never in the cache key. |
+| `retriever` | `landmark` | `"landmark"` | Candidate-generation retriever: the §5.5.4 rare-peak constellation generator (the §7.4b rivalry winner), the only variant. Anything else is an error at load naming the bad value. The bake-off's rivals (minhash-lsh, winnowing, sourcerer-rare) implement the same `matchtree::Retriever` trait but exist only bench-side, in `examples/bakeoff.rs`; they are not selectable here, because a key that accepts a name it then ignores is a config that lies. A retriever that ships becomes a new variant. Post-fingerprint → never in the cache key. |
 | `landmark_pairs` | bool | `true` | Enable Shazam-style landmark-pair retrieval (spec §5.5.4). This layer **won** the retrieval rivalry against hole-context hashes (D16). |
 | `shared_landmarks_min` | int | `2` | Minimum shared landmark-pair hashes for a near-miss candidate. M3b raised this to 4 for speed; the D27 A/B showed that cost real recall (serde lost 15/43 pairs), so it was reverted to 2. |
 | `owner_pair_window` | int | `0` | Pair-event window for hashes with many owners; `0` = unlimited (a per-hash `df_cap` already bounds the quadratic). M3b's window of 3 cost 30/43 pairs (D27); default disables it. |
@@ -154,7 +156,7 @@ base-state snapshots under `.reprise/base-state/`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `true` | Enable the per-file cache (spec §4). The cache key includes the fingerprint-scheme version, crate version, grammar versions, and extraction-relevant config, so a tool/grammar upgrade invalidates it automatically. Entries live in a generation directory, `.reprise/cache/g<16 hex>/`, named by the version legs alone (extraction version, fingerprint scheme, crate version, grammar versions, IR scheme); every scan with the cache enabled deletes the other generations, so an upgrade never strands the old cache (D77, counted in `stats.cache_evicted_entries` / `cache_evicted_bytes`). Config does not name the generation: scans under different configs share it. Set `false` to force cold scans (perf comparison); nothing is then evicted either. The cache directory writes its own `.gitignore` (`*`), so scanned repos need no `.gitignore` edit. |
+| `mode` | `per-file` \| `off` | `"per-file"` | Which cache the scan uses (spec §4). `per-file`: one entry per source file, plus `check`'s base-state snapshots. `off`: neither is read or written. The cache key includes the fingerprint-scheme version, crate version, grammar versions, and extraction-relevant config, so a tool/grammar upgrade invalidates it automatically. Entries live in a generation directory, `.reprise/cache/g<16 hex>/`, named by the version legs alone (extraction version, fingerprint scheme, crate version, grammar versions, IR scheme); every `per-file` scan deletes the other generations, so an upgrade never strands the old cache (D77, counted in `stats.cache_evicted_entries` / `cache_evicted_bytes`). Config does not name the generation: scans under different configs share it. `off` forces cold scans (perf comparison); nothing is then evicted either. The cache directory writes its own `.gitignore` (`*`), so scanned repos need no `.gitignore` edit. |
 | `base_state_entries` | int | `8` | How many base-state snapshots `check` keeps (one per base commit and config). The least recently used beyond this are deleted when `check` writes a new one; a cache hit counts as a use (D77). `0` keeps none: every `check` rescans its base ref. |
 
 ## `[memory]`
@@ -188,7 +190,7 @@ scan must take the same path every time.
 |---|---|---|---|
 | `budget_fraction` | float | `0.5` | Fraction of detected system RAM to budget for the scan. Used whenever `budget_bytes` is unset. |
 | `budget_bytes` | int (optional) | *(none)* | Explicit budget in bytes. Outranks `budget_fraction`. Pin it to hold the budget steady across machines — a fraction of RAM is a different number on every host. (This fixes the *threshold*, not the decision: what the gate compares against it is measured, so a scan near the trip point can still go either way. Use `force_gate` to fix the path itself.) |
-| `force_gate` | string | `"auto"` | `auto` gates on measured resident memory; `always` forces the spill path; `never` forces the resident path. The `REPRISE_MEMORY_FORCE_GATE` env var outranks this key. |
+| `force_gate` | `auto` \| `always` \| `never` | `"auto"` | `auto` gates on measured resident memory; `always` forces the spill path; `never` forces the resident path. The `REPRISE_MEMORY_FORCE_GATE` env var (same values; any other value is ignored) outranks this key. |
 | `pack_dir` | string (optional) | *(none)* | Directory for the spill pack's backing files, overriding the default `<scan root>/.reprise/tmp/`. Point it at real disk when the scan root sits on a small or RAM-backed volume: spilling onto tmpfs still occupies RAM, which defeats the spill, and can exhaust a small tmpfs outright on a large scan. |
 
 ## `[metrics]`

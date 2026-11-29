@@ -21,7 +21,7 @@ fn scan(ext: &str, src: &str, cfg: &Config) -> ScanReport {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join(format!("m.{ext}")), src).unwrap();
     let mut cfg = cfg.clone();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     reprise::scan(dir.path(), &cfg).unwrap()
 }
 

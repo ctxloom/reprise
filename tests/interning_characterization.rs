@@ -42,7 +42,7 @@ const WILD_C_DIRS: &[&str] = &["wc1_ext4_extspaceroot", "wc2_ext4_mbbits"];
 fn fingerprint_digest(dirs: &[&str], normalizer: Normalizer) -> u128 {
     let mut cfg = Config::default();
     cfg.normalize.normalizer = normalizer;
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     let mut fps: Vec<(String, (u32, u32), String, u128)> = Vec::new();
     for dir in dirs {
         let root = wild_root().join(dir);

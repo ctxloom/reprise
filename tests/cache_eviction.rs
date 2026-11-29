@@ -99,7 +99,7 @@ fn a_disabled_cache_evicts_nothing() {
     let stale_gen = root.join(".reprise/cache/g0123456789abcdef");
     fs::create_dir_all(&stale_gen).unwrap();
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     let report = reprise::scan(root, &cfg).unwrap();
     assert!(stale_gen.exists());
     assert_eq!(report.stats.cache_evicted_entries, 0);

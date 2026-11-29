@@ -53,7 +53,7 @@ fn every_wild_pair_converges_at_its_labeled_tier() {
     // held out by `min_seq_tokens`, Decision 4).
     let mut cfg = Config::default();
     cfg.normalize.normalizer = Normalizer::Historical;
-    cfg.cache.enabled = false; // don't litter fixture dirs with .reprise/
+    cfg.cache.mode = reprise::config::CacheMode::Off; // don't litter fixture dirs with .reprise/
     for (dir, tier, members) in WILD {
         let root = wild_root().join(dir);
         assert!(root.is_dir(), "missing wild fixture {dir}");
@@ -90,7 +90,7 @@ fn every_wild_pair_converges_at_its_labeled_tier() {
 #[test]
 fn wild_pairs_converge_under_the_ir_normalizer() {
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     cfg.normalize.normalizer = Normalizer::Ir;
     // (fixture, expected IR result): `None` = must NOT converge; `Some((tier, members))` = a group
     // at `tier` with at least `members` must exist. This is a stronger gate than a bare
@@ -154,7 +154,7 @@ fn wild_pairs_converge_under_the_ir_normalizer() {
 #[test]
 fn c_wild_pairs_converge_under_the_ir_normalizer() {
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     cfg.normalize.normalizer = Normalizer::Ir;
     for (dir, tier, members) in WILD_C {
         let root = wild_root().join(dir);

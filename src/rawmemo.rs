@@ -158,7 +158,7 @@ impl<'s> RawTreeMemo<'s> {
     /// it fails LOUDLY (a scan cannot reproduce a consistent result over
     /// content that changed underneath it).
     fn rehydrate(&self, key: &RawFileKey) -> Vec<NormNode> {
-        if self.cfg.cache.enabled
+        if self.cfg.cache.per_file()
             && let Some(fu) =
                 crate::cache::load(&self.cache_root, key.cache_key, &key.file, &self.li)
         {

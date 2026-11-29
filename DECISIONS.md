@@ -2420,3 +2420,30 @@ bench-mutations unchanged in every class.
 classified `Production` (about 15 such mods in ctxloom, estimate by grep). Its routing is
 unaffected (support and production both stay in main); only the label is wrong. Fixing it needs a
 cross-file pass, which per-file extraction caching rules out.
+
+## D79 — Config modes are enums; `[cache] mode` replaces a bool (2026-11-28)
+
+**The rule.** A concept that may grow beyond two values (a mode, a policy, a classification) is
+an enum, never a bool chosen because two values exist today, and never a string checked against a
+hand-kept list. Four keys were strings validated by `config::validate_enum` or
+`matchtree::validate_retriever`, and one was a bool.
+
+**Decision.** Serde enums, rejected at parse with the bad value named:
+`[tests] mode: TestsMode { Normal, Separate (default), Exclude }`,
+`[report] sarif_fingerprint: SarifFingerprint { Structural (default), Line }`,
+`[memory] force_gate: ForceGate { Auto (default), Always, Never }` (the
+`REPRISE_MEMORY_FORCE_GATE` env var parses to the same enum), and
+`[retrieval] retriever: RetrieverKind { Landmark }` — the accepted set was the static
+`KNOWN_RETRIEVERS = ["landmark"]`, so the enum is exactly it; a retriever that ships becomes a
+variant. `[cache] enabled: bool` becomes `[cache] mode: CacheMode { PerFile (default), Off }`
+(kebab-case: `per-file`, `off`), because other caching methods are plausible. `off` disables
+the per-file cache and `check`'s base-state snapshots, as `enabled = false` did.
+`validate_enum`, `validate_retriever` and `KNOWN_RETRIEVERS` are deleted. Lowercase or
+kebab-case strings in `reprise.toml` are unchanged, so no shipped config changes (this repo's
+`reprise.toml` sets none of these keys). `[report] fail_on` stays a string: its values are the
+tier names plus `none`, parsed by `Tier::parse_fail_on`, not a hand-kept list.
+
+**Measured.** Behavior-neutral by construction (same accepted sets, same defaults):
+`out-precision-2/u2-bench-mutations.txt` matches unit 1's run in every class. Unknown keys are
+still ignored, so a leftover `[cache] enabled = false` is silently a no-op (pre-release: no
+migration).

@@ -44,6 +44,13 @@ The initial implementation, built in four phases against the Rev 9 spec
   so `#[cfg_attr(test, …)]` on production code no longer marks it as a test.
   `stats.unit_roles { production, test_support, test_body }` replaces `stats.test_units`.
 
+### Config
+- **Modes are enums (D79).** `[tests] mode` (`normal`/`separate`/`exclude`),
+  `[report] sarif_fingerprint` (`structural`/`line`), `[memory] force_gate`
+  (`auto`/`always`/`never`) and `[retrieval] retriever` (`landmark`) reject an unknown value
+  when `reprise.toml` is parsed. `[cache] mode = "per-file" | "off"` (default `per-file`)
+  replaces `[cache] enabled`.
+
 ### Report
 - **Templates show every compared position (D76).** A labelled node with a subtree (a
   macro invocation, a pattern) renders its children as `label(child, …)`, so holes inside

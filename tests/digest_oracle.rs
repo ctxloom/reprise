@@ -82,8 +82,8 @@ fn corpus_units_digests_match_the_tree_functions() {
     let root = wild_root();
     for normalizer in ["ir", "historical"] {
         let mut cfg = Config::default();
-        cfg.cache.enabled = false;
-        cfg.memory.force_gate = "always".into();
+        cfg.cache.mode = reprise::config::CacheMode::Off;
+        cfg.memory.force_gate = reprise::config::ForceGate::Always;
         if normalizer == "historical" {
             cfg.normalize.normalizer = reprise::config::Normalizer::Historical;
         }

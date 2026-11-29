@@ -849,7 +849,7 @@ fn main() {
         args.iter().map(PathBuf::from).collect()
     };
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     cfg.inline.enabled = false; // plain units only
 
     // ---- collect real corpus ----

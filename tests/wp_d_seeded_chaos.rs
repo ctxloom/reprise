@@ -77,8 +77,8 @@ fn scan_is_byte_identical_whether_the_memory_gate_forces_spill_or_not() {
     }
 
     let mut cfg_never = Config::default();
-    cfg_never.cache.enabled = false;
-    cfg_never.memory.force_gate = "never".to_string();
+    cfg_never.cache.mode = reprise::config::CacheMode::Off;
+    cfg_never.memory.force_gate = reprise::config::ForceGate::Never;
     let mut resident = reprise::scan(root, &cfg_never).expect("gate-never scan");
     assert!(
         resident.stats.calls_inlined > 0,
@@ -92,8 +92,8 @@ fn scan_is_byte_identical_whether_the_memory_gate_forces_spill_or_not() {
     );
 
     let mut cfg_always = Config::default();
-    cfg_always.cache.enabled = false;
-    cfg_always.memory.force_gate = "always".to_string();
+    cfg_always.cache.mode = reprise::config::CacheMode::Off;
+    cfg_always.memory.force_gate = reprise::config::ForceGate::Always;
     let mut spilled = reprise::scan(root, &cfg_always).expect("gate-always scan");
     assert!(
         spilled.stats.memory_gate_tripped,
@@ -123,7 +123,7 @@ fn raw_tree_memo_stats_are_populated_when_inlining_runs() {
         fs::write(root.join(name), src).unwrap();
     }
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     let report = reprise::scan(root, &cfg).expect("scan");
     assert!(
         report.stats.memory_raw_tree_memo_misses > 0,
@@ -140,7 +140,7 @@ fn raw_tree_memo_stats_are_zero_when_inlining_is_disabled() {
         fs::write(root.join(name), src).unwrap();
     }
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
     cfg.inline.enabled = false;
     let report = reprise::scan(root, &cfg).expect("scan");
     assert_eq!(report.stats.memory_raw_tree_memo_hits, 0);

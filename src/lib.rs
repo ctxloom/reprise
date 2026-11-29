@@ -233,7 +233,7 @@ fn extract_corpus(
     let mut stats = report::Stats::default();
     // D77: entries under another generation (a version bump) or the flat layout can never
     // hit again; delete them before this scan writes its own.
-    if config.cache.enabled {
+    if config.cache.per_file() {
         let ev = cache::evict_stale(config.cache.shared_root.as_deref().unwrap_or(root));
         stats.cache_evicted_entries = ev.entries;
         stats.cache_evicted_bytes = ev.bytes;
@@ -269,7 +269,7 @@ fn extract_corpus(
                         let cache_root = config.cache.shared_root.as_deref().unwrap_or(root);
                         let cached = config
                             .cache
-                            .enabled
+                            .per_file()
                             .then(|| cache::load(cache_root, key, path, &label_interner))
                             .flatten();
                         let digest = xxhash_rust::xxh3::xxh3_128(src.as_bytes());
@@ -286,7 +286,7 @@ fn extract_corpus(
                                     config,
                                     &label_interner,
                                 );
-                                if config.cache.enabled {
+                                if config.cache.per_file() {
                                     cache::store(cache_root, key, &extracted, &label_interner);
                                 }
                                 FileOutcome::Units(extracted, digest, line_count, false, key, *lang)
@@ -1202,11 +1202,11 @@ pub fn scan_source(
     let push_policied =
         |g: Group, is_test_group: bool, main: &mut Vec<Group>, tg: &mut Vec<Group>| match (
             is_test_group,
-            config.tests.mode.as_str(),
+            config.tests.mode,
         ) {
-            (true, "separate") => tg.push(g),
-            (true, "exclude") => {}
-            _ => main.push(g),
+            (true, config::TestsMode::Separate) => tg.push(g),
+            (true, config::TestsMode::Exclude) => {}
+            (false, _) | (true, config::TestsMode::Normal) => main.push(g),
         };
 
     for (g, indices) in exact.into_iter().chain(inline_exact) {
@@ -1644,7 +1644,7 @@ mod tests {
     #[test]
     fn call_sites_projection_matches_direct_raw_tree_reads_wild_corpus() {
         let mut cfg = Config::default();
-        cfg.cache.enabled = false; // don't litter fixture dirs with .reprise/
+        cfg.cache.mode = config::CacheMode::Off; // don't litter fixture dirs with .reprise/
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/wild");
         let corpus = corpus_units(&root, &cfg).expect("wild corpus scans");
         assert!(!corpus.units.is_empty(), "wild corpus produced no units");

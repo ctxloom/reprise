@@ -176,7 +176,7 @@ fn sarif_line_mode_omits_our_fingerprint() {
     let dir = corpus();
     let report = scan(&dir);
     let mut cfg = Config::default();
-    cfg.report.sarif_fingerprint = "line".into();
+    cfg.report.sarif_fingerprint = reprise::config::SarifFingerprint::Line;
     let out = sarif::scan_sarif(&report, dir.path(), &cfg, false);
     let v: Value = serde_json::from_str(&out).unwrap();
     for r in v["runs"][0]["results"].as_array().unwrap() {

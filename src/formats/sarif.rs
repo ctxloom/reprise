@@ -213,7 +213,7 @@ fn result_for_group(
     }
     // §6.1 headline decision: structural fingerprint unless config asks for the
     // GitHub line-hash default (then omit ours entirely).
-    if cfg.report.sarif_fingerprint != "line" {
+    if cfg.report.sarif_fingerprint == crate::config::SarifFingerprint::Structural {
         result["partialFingerprints"] = json!({ FINGERPRINT_KEY: group.fingerprint });
     }
     result

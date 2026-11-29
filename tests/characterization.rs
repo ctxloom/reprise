@@ -168,7 +168,7 @@ fn gate_states() -> GateStates {
     vec![
         ("under-gate", |_cfg: &mut Config| {}),
         ("forced-over-gate", |cfg: &mut Config| {
-            cfg.memory.force_gate = "always".into();
+            cfg.memory.force_gate = reprise::config::ForceGate::Always;
         }),
     ]
 }
@@ -180,7 +180,7 @@ fn wild_corpus_report_is_pinned_ir() {
     // exercised over real-world code, single snapshot.
     let root = wild_root();
     let mut base = Config::default();
-    base.cache.enabled = false; // don't litter fixture dirs with .reprise/
+    base.cache.mode = reprise::config::CacheMode::Off; // don't litter fixture dirs with .reprise/
     let mut snapshots: Vec<String> = Vec::new();
     for (state, mutate) in gate_states() {
         let mut cfg = base.clone();
@@ -215,7 +215,7 @@ fn wild_corpus_report_is_pinned_historical() {
     ];
     let mut base = Config::default();
     base.normalize.normalizer = Normalizer::Historical;
-    base.cache.enabled = false;
+    base.cache.mode = reprise::config::CacheMode::Off;
     let mut snapshots: Vec<String> = Vec::new();
     for (state, mutate) in gate_states() {
         let mut cfg = base.clone();

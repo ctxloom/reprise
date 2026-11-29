@@ -65,10 +65,10 @@ pub struct MemoryCfg {
     /// Explicit budget in bytes — outranks `budget_fraction`; pin it for
     /// reproducible gate decisions (CI, cross-machine comparisons).
     pub budget_bytes: Option<u64>,
-    /// "auto" (default: gate on measured resident memory) | "always" | "never". The
-    /// `REPRISE_MEMORY_FORCE_GATE` env var outranks this key (the harness knob
+    /// Whether the memory gate decides on measured residency or is forced. The
+    /// `REPRISE_MEMORY_FORCE_GATE` env var (same values) outranks this key (the harness knob
     /// for forcing the spill path on small corpora without a config file).
-    pub force_gate: String,
+    pub force_gate: ForceGate,
     /// Explicit directory for the scan-scoped content-addressed pack's
     /// backing file(s) (`src/pack.rs`) — outranks the default `<scan root>/
     /// .reprise/tmp/`. Pin this to a real-disk path when the scan root's
@@ -93,9 +93,44 @@ impl Default for MemoryCfg {
         MemoryCfg {
             budget_fraction: 0.5,
             budget_bytes: None,
-            force_gate: "auto".into(),
+            force_gate: ForceGate::Auto,
             pack_dir: None,
             extract_wave_files: 2048,
+        }
+    }
+}
+
+/// `[memory] force_gate`: who decides whether extracted trees spill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForceGate {
+    /// Gate on this process's measured resident memory against the budget.
+    #[default]
+    Auto,
+    /// Always spill (the harness knob for exercising the spill path on small corpora).
+    Always,
+    /// Never spill.
+    Never,
+}
+
+impl ForceGate {
+    /// The forced decision: `Some(true)` spill, `Some(false)` stay resident, `None` decide on
+    /// the measured reading.
+    pub fn forced(self) -> Option<bool> {
+        match self {
+            ForceGate::Auto => None,
+            ForceGate::Always => Some(true),
+            ForceGate::Never => Some(false),
+        }
+    }
+
+    /// Parse the `REPRISE_MEMORY_FORCE_GATE` env value; the same set serde accepts.
+    pub fn parse(s: &str) -> Option<ForceGate> {
+        match s {
+            "auto" => Some(ForceGate::Auto),
+            "always" => Some(ForceGate::Always),
+            "never" => Some(ForceGate::Never),
+            _ => None,
         }
     }
 }
@@ -126,8 +161,10 @@ impl Default for BaselineCfg {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct CacheCfg {
-    /// Version-keyed per-file cache under `.reprise/cache/` (spec §4, D8/D19).
-    pub enabled: bool,
+    /// Which cache the scan uses (spec §4, D8/D19). `per-file`: the version-keyed per-file
+    /// extraction cache under `.reprise/cache/`, plus `check`'s base-state snapshots. `off`:
+    /// neither is read or written.
+    pub mode: CacheMode,
     /// Internal: read/write the cache under this root instead of the scan
     /// root — lets a base-ref worktree scan reuse the main repo's warm cache
     /// (keys are relative-path + content, identical for unchanged files).
@@ -141,10 +178,29 @@ pub struct CacheCfg {
 impl Default for CacheCfg {
     fn default() -> Self {
         CacheCfg {
-            enabled: true,
+            mode: CacheMode::PerFile,
             shared_root: None,
             base_state_entries: 8,
         }
+    }
+}
+
+/// `[cache] mode`: how scan results are cached between runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CacheMode {
+    /// One entry per source file under `.reprise/cache/g<generation>/` (D77), keyed on
+    /// path, content, the version legs and extraction-relevant config.
+    #[default]
+    PerFile,
+    /// No cache is read or written.
+    Off,
+}
+
+impl CacheCfg {
+    /// Whether the per-file extraction cache is read and written.
+    pub fn per_file(&self) -> bool {
+        self.mode == CacheMode::PerFile
     }
 }
 
@@ -235,14 +291,27 @@ impl Default for ApiProfileCfg {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct TestsCfg {
-    /// Test-code policy (spec §5.1): separate | exclude | normal.
-    pub mode: String,
+    /// Test-code policy (spec §5.1) for test-only findings (`testrole::is_test_finding`).
+    pub mode: TestsMode,
+}
+
+/// `[tests] mode`: where test-only findings go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TestsMode {
+    /// Reported like production findings, in the main section.
+    Normal,
+    /// Their own report section, which never fails CI.
+    #[default]
+    Separate,
+    /// Not reported.
+    Exclude,
 }
 
 impl Default for TestsCfg {
     fn default() -> Self {
         TestsCfg {
-            mode: "separate".into(),
+            mode: TestsMode::Separate,
         }
     }
 }
@@ -252,18 +321,12 @@ impl Default for TestsCfg {
 pub struct RetrievalCfg {
     /// Which candidate-generation retriever runs. It is the SOLE source of near-tier
     /// candidates — retrieval is one candidate set, never a union of layers.
-    /// **Validated at load** against the set the shipping binary actually honors
-    /// (`matchtree::KNOWN_RETRIEVERS`, currently just `"landmark"`): an unknown value
-    /// is an error, never a silent fallback to the default. The bake-off's entrants
-    /// (minhash-lsh, winnowing, sourcerer-rare) implement the same
-    /// `matchtree::Retriever` trait BENCH-SIDE (`examples/bakeoff.rs`) and are not
-    /// selectable here — if it does not run in the shipped binary, it is not valid
-    /// config. String-keyed so further retrievers can register later without a schema
-    /// break; widening the set is a one-line change to `KNOWN_RETRIEVERS`.
-    /// `"landmark"` is the §5.5.4 rare-peak constellation retriever (the §7.4b rivalry
-    /// winner). Matching-time only — retrieval is post-fingerprint, so this NEVER
-    /// enters the extraction cache key (hash-neutral).
-    pub retriever: String,
+    /// Which candidate-generation retriever runs. The bake-off's entrants (minhash-lsh,
+    /// winnowing, sourcerer-rare) implement the same `matchtree::Retriever` trait BENCH-SIDE
+    /// (`examples/bakeoff.rs`) and are not selectable here: if it does not run in the shipped
+    /// binary, it is not a variant. Matching-time only — retrieval is post-fingerprint, so
+    /// this NEVER enters the extraction cache key (hash-neutral).
+    pub retriever: RetrieverKind,
     /// §5.5.4 landmark pairs — rivalry winner (§7.4b, see CALIBRATION.md;
     /// hole-context hashes were dropped per the §5.5 rivalry clause).
     ///
@@ -329,7 +392,7 @@ pub struct RetrievalCfg {
 impl Default for RetrievalCfg {
     fn default() -> Self {
         RetrievalCfg {
-            retriever: "landmark".into(),
+            retriever: RetrieverKind::Landmark,
             landmark_pairs: true,
             shared_landmarks_min: 2,
             owner_pair_window: 0,
@@ -448,10 +511,18 @@ impl Default for Thresholds {
     }
 }
 
+/// `[retrieval] retriever`: the near tier's candidate generator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RetrieverKind {
+    /// The §5.5.4 rare-peak constellation retriever (the §7.4b rivalry winner).
+    #[default]
+    Landmark,
+}
+
 /// Which normalizer produces the canonical tree fed to matching (spec §5.2, D-IR-3).
 ///
-/// A **bounded, validated** selector: unlike the plugin-open `retrieval.retriever`
-/// String, an unknown value fails at config-load deserialization (serde
+/// A **bounded** selector: an unknown value fails at config-load deserialization (serde
 /// `unknown variant ...`), so a typo can never silently fall through to the
 /// historical path. The two known selectors are `Ir` (`"ir"`) — the `src/frontend` +
 /// `src/ir` canonical IR (D-IR-1a/D-IR-3, feature-complete across Rust/Python/Go; **the
@@ -540,17 +611,26 @@ pub struct ReportCfg {
     pub micro_near_replicas: usize,
     /// PR mode: minimum tier that fails CI; "none" disables (Phase 3).
     pub fail_on: String,
-    /// SARIF `partialFingerprints` source (spec §6.1/§9): "structural" sets our
-    /// stable structural/template-hash key so an alert survives cosmetic drift
-    /// (recommended); "line" omits it so GitHub falls back to
-    /// `primaryLocationLineHash` (the churn-on-every-edit default).
-    pub sarif_fingerprint: String,
+    /// SARIF `partialFingerprints` source (spec §6.1/§9).
+    pub sarif_fingerprint: SarifFingerprint,
     /// What to do with an `internal-repeat` finding that is a LITERAL TABLE: one statement per
     /// rep (`period == 1`) whose reps differ only in literal values (`litdom::LiteralDominance::
     /// literal_only`) — `out.extend(N.to_le_bytes())` x6, `project.write(path, text)` x3.
     /// Multi-statement literal-only runs (an unrolled loop) are never literal tables. Counted
     /// in `stats.internal_repeats_literal_table` in every mode (D73).
     pub literal_table_repeats: LiteralTableRepeats,
+}
+
+/// `[report] sarif_fingerprint`: what keys a SARIF alert across edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SarifFingerprint {
+    /// Our structural/template-hash key in `partialFingerprints`, so an alert survives
+    /// cosmetic drift (recommended).
+    #[default]
+    Structural,
+    /// No key of ours: GitHub falls back to `primaryLocationLineHash` (churns on every edit).
+    Line,
 }
 
 /// `[report] literal_table_repeats` (D73): the fate of a literal-table `internal-repeat`.
@@ -574,7 +654,7 @@ impl Default for ReportCfg {
             micro_near_tokens: 60,
             micro_near_replicas: 3,
             fail_on: "exact-normalized".into(),
-            sarif_fingerprint: "structural".into(),
+            sarif_fingerprint: SarifFingerprint::Structural,
             literal_table_repeats: LiteralTableRepeats::Drop,
         }
     }
@@ -650,41 +730,6 @@ impl Config {
             .map_err(|e| anyhow::anyhow!("reprise.toml [report] fail_on: {e}"))?;
         crate::matchtree::validate_filters(&self.retrieval.filters)
             .map_err(|e| anyhow::anyhow!("reprise.toml [retrieval] filters: {e}"))?;
-        // The retriever must be one the SHIPPING binary actually runs. The bake-off's
-        // alternatives (minhash-lsh, winnowing, sourcerer-rare) exist bench-side only,
-        // so naming one here selected the landmark retriever anyway — silently ignoring
-        // the request. A config key that accepts a value it does not honor is worse than
-        // one that errors, so the accepted set is exactly `matchtree::KNOWN_RETRIEVERS`.
-        crate::matchtree::validate_retriever(&self.retrieval.retriever)
-            .map_err(|e| anyhow::anyhow!("reprise.toml [retrieval] retriever: {e}"))?;
-        // Enumerated string keys whose consumer silently treats an unknown value
-        // as a fallthrough default. `tests.mode` is the load-bearing one: an
-        // unknown value falls through lib.rs's partition catch-all and routes
-        // all-test groups into the CI-gating `main` section (they get ranked and
-        // counted in the duplication ratio). Allowed set = exactly what that
-        // switch understands: `separate` / `exclude`, plus `normal` (the
-        // catch-all's intent). `sarif_fingerprint`'s consumer is `!= "line"`, so
-        // a typo silently reads as `structural`; its set is the documented pair.
-        // (`normalize.normalizer` IS bounded — the `Normalizer` enum — so serde
-        // rejects an unknown value at deserialize time, before `validate` runs.)
-        validate_enum(
-            "[tests] mode",
-            &self.tests.mode,
-            &["normal", "separate", "exclude"],
-        )?;
-        validate_enum(
-            "[report] sarif_fingerprint",
-            &self.report.sarif_fingerprint,
-            &["structural", "line"],
-        )?;
-        // `memory.force_gate`'s consumer (src/memory.rs `force_override`) treats an
-        // unknown value as "auto" — a typo like "alway" would silently gate on the
-        // measured reading instead of forcing the spill path.
-        validate_enum(
-            "[memory] force_gate",
-            &self.memory.force_gate,
-            &["auto", "always", "never"],
-        )?;
         // `fold_min_repeats` is a run-length floor AND the divisor in fold.rs's period loop
         // (`(n - i) / min_repeats`). Zero divides by zero and panics mid-scan, so reject it at
         // load: a repeat is at least two occurrences, so the meaningful floor is >= 1.
@@ -695,20 +740,6 @@ impl Config {
             );
         }
         Ok(())
-    }
-}
-
-/// Reject an enumerated string value outside its allowed set, naming both the
-/// bad value and the full allowed list — so a typo (e.g. `mode = "excluded"`)
-/// fails clearly at load, never as silent misbehavior at `check`-time.
-fn validate_enum(key: &str, value: &str, allowed: &[&str]) -> anyhow::Result<()> {
-    if allowed.contains(&value) {
-        Ok(())
-    } else {
-        anyhow::bail!(
-            "reprise.toml {key}: unknown value {value:?} (expected one of: {})",
-            allowed.join(", ")
-        )
     }
 }
 
@@ -774,30 +805,81 @@ mod tests {
         );
     }
 
+    /// Every enumerated key rejects an unknown value at DESERIALIZE (load) time, naming the
+    /// bad value — a typo never falls through to a default. `winnowing` is a bench-side
+    /// retriever the shipping binary cannot run; `excluded` once routed all-test groups into
+    /// the CI-gating main section; `enabled` is not a cache mode.
     #[test]
-    fn validate_rejects_a_retriever_the_binary_does_not_honor() {
-        // `winnowing` is a BENCH-SIDE entrant (examples/bakeoff.rs), not something
-        // the shipping binary can select. Accepting it silently ran the landmark
-        // retriever anyway — a config that lies. It must fail at LOAD, naming the
-        // bad value and the set that actually works.
-        let toml = "[retrieval]\nretriever = \"winnowing\"\n";
-        let cfg: Config = toml::from_str(toml).unwrap();
-        let err = cfg.validate().unwrap_err().to_string();
-        assert!(
-            err.contains("winnowing"),
-            "error names the bad value: {err}"
-        );
-        assert!(err.contains("landmark"), "error lists the known set: {err}");
-        assert!(err.contains("retriever"), "error names the key: {err}");
+    fn enumerated_keys_reject_unknown_values_at_load() {
+        for (toml, bad) in [
+            ("[retrieval]\nretriever = \"winnowing\"\n", "winnowing"),
+            ("[tests]\nmode = \"excluded\"\n", "excluded"),
+            ("[report]\nsarif_fingerprint = \"structual\"\n", "structual"),
+            ("[memory]\nforce_gate = \"alway\"\n", "alway"),
+            ("[cache]\nmode = \"enabled\"\n", "enabled"),
+            ("[cache]\nmode = \"perfile\"\n", "perfile"),
+        ] {
+            let err = toml::from_str::<Config>(toml).unwrap_err().to_string();
+            assert!(err.contains(bad), "error names the bad value {bad}: {err}");
+        }
     }
 
     #[test]
-    fn validate_accepts_the_shipping_retriever() {
-        let toml = "[retrieval]\nretriever = \"landmark\"\n";
-        let cfg: Config = toml::from_str(toml).unwrap();
-        assert!(cfg.validate().is_ok());
-        // And it is the default.
-        assert_eq!(Config::default().retrieval.retriever, "landmark");
+    fn enumerated_keys_accept_every_variant_and_default() {
+        use super::{CacheMode, ForceGate, RetrieverKind, SarifFingerprint, TestsMode};
+        let parse = |t: &str| -> Config {
+            let c: Config = toml::from_str(t).unwrap();
+            c.validate().unwrap();
+            c
+        };
+        for (v, want) in [
+            ("normal", TestsMode::Normal),
+            ("separate", TestsMode::Separate),
+            ("exclude", TestsMode::Exclude),
+        ] {
+            assert_eq!(
+                parse(&format!("[tests]\nmode = \"{v}\"\n")).tests.mode,
+                want
+            );
+        }
+        for (v, want) in [
+            ("structural", SarifFingerprint::Structural),
+            ("line", SarifFingerprint::Line),
+        ] {
+            let c = parse(&format!("[report]\nsarif_fingerprint = \"{v}\"\n"));
+            assert_eq!(c.report.sarif_fingerprint, want);
+        }
+        for (v, want) in [
+            ("auto", ForceGate::Auto),
+            ("always", ForceGate::Always),
+            ("never", ForceGate::Never),
+        ] {
+            assert_eq!(
+                parse(&format!("[memory]\nforce_gate = \"{v}\"\n"))
+                    .memory
+                    .force_gate,
+                want
+            );
+            assert_eq!(ForceGate::parse(v), Some(want));
+        }
+        for (v, want) in [("per-file", CacheMode::PerFile), ("off", CacheMode::Off)] {
+            assert_eq!(
+                parse(&format!("[cache]\nmode = \"{v}\"\n")).cache.mode,
+                want
+            );
+        }
+        assert_eq!(
+            parse("[retrieval]\nretriever = \"landmark\"\n")
+                .retrieval
+                .retriever,
+            RetrieverKind::Landmark
+        );
+        let d = Config::default();
+        assert_eq!(d.tests.mode, TestsMode::Separate);
+        assert_eq!(d.report.sarif_fingerprint, SarifFingerprint::Structural);
+        assert_eq!(d.memory.force_gate, ForceGate::Auto);
+        assert_eq!(d.cache.mode, CacheMode::PerFile);
+        assert_eq!(d.retrieval.retriever, RetrieverKind::Landmark);
     }
 
     #[test]
@@ -815,53 +897,6 @@ mod tests {
         let toml = "[retrieval]\nfilters = [\"offset-histogram\", \"anti-unify\"]\n";
         let cfg: Config = toml::from_str(toml).unwrap();
         assert!(cfg.validate().is_err());
-    }
-
-    #[test]
-    fn validate_rejects_unknown_tests_mode() {
-        // The typo `"excluded"` must fail at LOAD, not fall through lib.rs's
-        // catch-all and silently route all-test groups into the CI-gating
-        // `main` section.
-        let toml = "[tests]\nmode = \"excluded\"\n";
-        let cfg: Config = toml::from_str(toml).unwrap();
-        let err = cfg.validate().unwrap_err().to_string();
-        assert!(err.contains("excluded"), "error names the bad value: {err}");
-        assert!(err.contains("mode"), "error names the key: {err}");
-        assert!(err.contains("separate"), "error lists the known set: {err}");
-    }
-
-    #[test]
-    fn validate_accepts_all_valid_tests_modes() {
-        // The exact set lib.rs's partition switch understands.
-        for mode in ["normal", "separate", "exclude"] {
-            let toml = format!("[tests]\nmode = \"{mode}\"\n");
-            let cfg: Config = toml::from_str(&toml).unwrap();
-            assert!(cfg.validate().is_ok(), "should accept mode={mode}");
-        }
-    }
-
-    #[test]
-    fn validate_rejects_unknown_sarif_fingerprint() {
-        let toml = "[report]\nsarif_fingerprint = \"structual\"\n";
-        let cfg: Config = toml::from_str(toml).unwrap();
-        let err = cfg.validate().unwrap_err().to_string();
-        assert!(
-            err.contains("structual"),
-            "error names the bad value: {err}"
-        );
-        assert!(err.contains("line"), "error lists the known set: {err}");
-    }
-
-    #[test]
-    fn validate_accepts_valid_sarif_fingerprints() {
-        for v in ["structural", "line"] {
-            let toml = format!("[report]\nsarif_fingerprint = \"{v}\"\n");
-            let cfg: Config = toml::from_str(&toml).unwrap();
-            assert!(
-                cfg.validate().is_ok(),
-                "should accept sarif_fingerprint={v}"
-            );
-        }
     }
 
     #[test]

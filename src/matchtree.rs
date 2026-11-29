@@ -389,7 +389,7 @@ fn near_groups_for_lang(
     // retrievers, not by [`Landmark`], and no longer part of `UnitDigest`.
     let mut candidates: BTreeSet<(usize, usize)> = BTreeSet::new();
     if cfg.retrieval.landmark_pairs {
-        let retriever = select_retriever(&cfg.retrieval.retriever, spill_dir);
+        let retriever = select_retriever(cfg.retrieval.retriever, spill_dir);
         candidates.extend(retriever.candidates(&reps, cfg, stats));
     }
     stats.candidates_total += candidates.len();
@@ -616,29 +616,13 @@ pub trait Retriever: Sync {
 /// `examples/bakeoff.rs` and invoked directly there, never reachable through config —
 /// so they are NOT valid config values. A key that accepts a name it then ignores is
 /// a config that lies; the accepted set is exactly what [`select_retriever`] resolves.
-const KNOWN_RETRIEVERS: &[&str] = &["landmark"];
-
-/// Config load-time validation of the `retrieval.retriever` selector: the value must
-/// be one the binary actually runs. Keeps [`select_retriever`] total — by the time it
-/// is reached, the name is known.
-pub fn validate_retriever(name: &str) -> Result<(), String> {
-    if KNOWN_RETRIEVERS.contains(&name) {
-        Ok(())
-    } else {
-        Err(format!(
-            "unknown retriever `{name}` (known: {})",
-            KNOWN_RETRIEVERS.join(", ")
-        ))
-    }
-}
-
-/// Resolve the `retrieval.retriever` selector to a retriever. Unknown values are
-/// rejected at config load ([`validate_retriever`]), so the fallback is unreachable
-/// in practice and exists only to keep the match total.
-fn select_retriever<'a>(name: &str, spill_dir: Option<&'a Path>) -> Box<dyn Retriever + 'a> {
-    match name {
-        "landmark" => Box::new(Landmark { spill_dir }),
-        _ => Box::new(Landmark { spill_dir }),
+/// Resolve the `retrieval.retriever` selector to a retriever.
+fn select_retriever<'a>(
+    kind: crate::config::RetrieverKind,
+    spill_dir: Option<&'a Path>,
+) -> Box<dyn Retriever + 'a> {
+    match kind {
+        crate::config::RetrieverKind::Landmark => Box::new(Landmark { spill_dir }),
     }
 }
 

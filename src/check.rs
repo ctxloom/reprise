@@ -354,7 +354,7 @@ fn base_state(root: &Path, cfg: &Config, base: &str) -> anyhow::Result<(Baseline
     let state_dir = root.join(".reprise").join("base-state");
     let cache_path = state_dir.join(format!("{sha}-{cfg_sig:016x}.json"));
     let keep = cfg.cache.base_state_entries;
-    let cached = cfg.cache.enabled && keep > 0;
+    let cached = cfg.cache.mode != crate::config::CacheMode::Off && keep > 0;
     if cached && let Ok(b) = Baseline::load(&cache_path) {
         // Recency for the LRU bound: a hit is a use.
         if let Ok(f) = std::fs::File::options().write(true).open(&cache_path) {

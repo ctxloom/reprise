@@ -65,7 +65,7 @@ fn main() {
         args.iter().map(PathBuf::from).collect()
     };
     let mut cfg = Config::default();
-    cfg.cache.enabled = false; // no .reprise/ litter
+    cfg.cache.mode = reprise::config::CacheMode::Off; // no .reprise/ litter
 
     // ---- collect units across all roots, exactly as the pipeline extracts plain units ----
     // ONE shared interner for the whole run: every unit lands in this single `units` vec and

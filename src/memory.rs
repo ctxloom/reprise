@@ -231,17 +231,12 @@ fn effective_ram(host: u64, cgroup: Option<u64>) -> u64 {
 /// `never` exactly like `decide` does below, instead of re-parsing the same
 /// env var / config key a second way.
 pub(crate) fn force_override(cfg: &Config) -> Option<bool> {
-    let parse = |v: &str| match v {
-        "always" => Some(true),
-        "never" => Some(false),
-        _ => None,
-    };
     if let Ok(env) = std::env::var("REPRISE_MEMORY_FORCE_GATE")
-        && let Some(f) = parse(&env)
+        && let Some(f) = crate::config::ForceGate::parse(&env)
     {
-        return Some(f);
+        return f.forced();
     }
-    parse(&cfg.memory.force_gate)
+    cfg.memory.force_gate.forced()
 }
 
 /// Gate 2, composed: called once at the extraction boundary, where every tree

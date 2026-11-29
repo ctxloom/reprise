@@ -120,7 +120,7 @@ fn git_source_with_cache_off_matches_fs_source_with_cache_on() {
     // reads exclusively through `GitSource::read` (never `std::fs`), and
     // every memo fetch takes the re-lower fallback (never `cache::load`).
     let mut cfg_git = Config::default();
-    cfg_git.cache.enabled = false;
+    cfg_git.cache.mode = reprise::config::CacheMode::Off;
     let git_source = GitSource::new(root, GitRev::Index, &cfg_git).expect("git source");
     let mut git_report = reprise::scan_source(&git_source, &cfg_git).expect("git scan");
 
@@ -149,7 +149,7 @@ fn on_disk_edit_mid_scan_with_cache_off_fails_loudly_not_silently() {
         fs::write(root.join(&name), src).unwrap();
     }
     let mut cfg = Config::default();
-    cfg.cache.enabled = false;
+    cfg.cache.mode = reprise::config::CacheMode::Off;
 
     // Build the corpus (captures `source_digests` from the CURRENT bytes),
     // then mutate a file on disk before the inline phase's memo fetches

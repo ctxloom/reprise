@@ -1256,7 +1256,7 @@ mod wp_d_memo_tests {
     #[test]
     fn inline_expansion_resident_vs_memo_is_byte_identical_multi_file_fixture() {
         let mut cfg = Config::default();
-        cfg.cache.enabled = false; // don't litter fixture dirs with .reprise/
+        cfg.cache.mode = crate::config::CacheMode::Off; // don't litter fixture dirs with .reprise/
         let dir = tempfile::tempdir().expect("tempdir");
         for (name, src) in multi_file_inlining_fixture() {
             std::fs::write(dir.path().join(&name), src).unwrap();
