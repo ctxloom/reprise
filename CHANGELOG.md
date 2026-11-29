@@ -112,7 +112,8 @@ The initial implementation, built in four phases against the Rev 9 spec
 ### Phase 3 — inliner, baseline/drift, PR mode, remaining languages
 - Best-effort inliner with the mutual-recursion SCC chain, and the suspicion-only
   api-profile tier (M3a).
-- `reprise baseline`, baseline-aware `check`, the `inconsistent-update` drift finding,
+- `check` against a base git ref (a pinned `[baseline] ref`, else the merge-base; no
+  baseline file, D40), the `inconsistent-update` drift finding,
   `reprise:ignore` pragma, and a version-keyed on-disk cache; retrieval/parallelism
   hardening (M3b, audited in D27).
 - TypeScript/TSX, Go, and Kotlin language profiles (M3c).

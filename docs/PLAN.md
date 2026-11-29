@@ -8,7 +8,8 @@ sessions:
 
 # Implementation Plan: Semantic-ish Duplicate Detection for LLM-Generated Code
 
-**Status:** Plan for implementation. Not started.
+**Status:** Implemented through Phase 3 and beyond (0.1.0-dev); this is the original spec. Where the
+code departs from it, `DECISIONS.md` records the departure and is authoritative.
 **Audience:** An implementing agent (Claude Code or similar) with full autonomy over code-level decisions but not architecture-level ones. Deviations from this plan should be recorded in a `DECISIONS.md` with rationale.
 **Prepared:** 2026-07-01, from a design conversation. Context and rationale are included inline so this document stands alone.
 **Rev 2 (same date):** Cross-language ambitions removed entirely. Matching is same-language only; normalization targets per-language native node kinds instead of a shared canonical vocabulary. Affected: §3, §5.2.2, §5.5, §10, §12.
