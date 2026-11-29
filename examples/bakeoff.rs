@@ -37,10 +37,14 @@ use reprise::intern::LabelInterner;
 use reprise::lang::Lang;
 use reprise::matchtree::{self, RepData, RetrievalStats, Retriever};
 use reprise::unit::{self, Unit};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 use xxhash_rust::xxh3::xxh3_128;
+
+#[path = "../benches/mutations/mutate.rs"]
+mod mutate;
+use mutate::{SeedMeta, mutate_comments, mutate_whitespace, replace_literals, replace_words};
 
 /// A list of rep-index pairs (a retriever's candidate output).
 type RepPairs = Vec<(usize, usize)>;
@@ -615,100 +619,7 @@ fn verify_union(
     (accept, weak)
 }
 
-// ============================ oracle B: synthetic mutation corpus (verbatim) ============================
-
-#[derive(serde::Deserialize)]
-struct SeedMeta {
-    #[serde(default)]
-    rename: BTreeMap<String, String>,
-    #[serde(default)]
-    literals: BTreeMap<String, String>,
-}
-
-fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-fn replace_words(src: &str, map: &BTreeMap<String, String>) -> String {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    'outer: while i < bytes.len() {
-        let prev_ok = i == 0 || !is_word(bytes[i - 1] as char);
-        if prev_ok {
-            for key in &keys {
-                let k = key.as_bytes();
-                if bytes[i..].starts_with(k) {
-                    let next = i + k.len();
-                    let next_ok = next >= bytes.len() || !is_word(bytes[next] as char);
-                    if next_ok {
-                        out.push_str(&map[*key]);
-                        i = next;
-                        continue 'outer;
-                    }
-                }
-            }
-        }
-        out.push(bytes[i] as char);
-        i += 1;
-    }
-    out
-}
-fn replace_literals(src: &str, map: &BTreeMap<String, String>) -> String {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
-    let mut out = src.to_string();
-    for key in keys {
-        out = out.replace(key.as_str(), &map[key]);
-    }
-    out
-}
-fn mutate_whitespace(src: &str, ext: &str) -> String {
-    let mut out = String::new();
-    for line in src.lines() {
-        out.push_str(line);
-        if !line.trim().is_empty() {
-            out.push_str("   ");
-        }
-        out.push('\n');
-        out.push('\n');
-    }
-    if ext == "rs" {
-        out = out
-            .lines()
-            .map(|l| {
-                if l.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!("  {l}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push('\n');
-    }
-    out
-}
-fn mutate_comments(src: &str, ext: &str) -> String {
-    let marker = if ext == "py" {
-        "# mutation noise"
-    } else {
-        "// mutation noise"
-    };
-    let mut out = String::new();
-    for line in src.lines() {
-        if !line.trim().is_empty() {
-            let indent: String = line.chars().take_while(|c| *c == ' ').collect();
-            out.push_str(&indent);
-            out.push_str(marker);
-            out.push('\n');
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
+// ============================ oracle B: synthetic mutation corpus (operators in benches/mutations/mutate.rs) ============================
 
 struct SynPair {
     seed_unit: usize,
@@ -769,10 +680,7 @@ fn build_synthetic(
             let meta: SeedMeta = toml::from_str(
                 &std::fs::read_to_string(sp.with_extension("toml")).unwrap_or_default(),
             )
-            .unwrap_or(SeedMeta {
-                rename: BTreeMap::new(),
-                literals: BTreeMap::new(),
-            });
+            .unwrap_or_default();
             let Some(seed_idx) = push_file(&mut units, &format!("{dir}_{stem}.{ext}"), &src, lang)
             else {
                 continue;

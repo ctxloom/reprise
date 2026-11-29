@@ -21,13 +21,9 @@ use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
-#[derive(serde::Deserialize)]
-struct SeedMeta {
-    #[serde(default)]
-    rename: BTreeMap<String, String>,
-    #[serde(default)]
-    literals: BTreeMap<String, String>,
-}
+#[path = "../benches/mutations/mutate.rs"]
+mod mutate;
+use mutate::{SeedMeta, mutate_comments, mutate_whitespace, replace_literals, replace_words};
 
 struct Seed {
     name: String,
@@ -87,103 +83,6 @@ fn load_seeds() -> Vec<Seed> {
     }
     assert!(seeds.len() >= 4, "need at least 2 seeds per language");
     seeds
-}
-
-// ---------- mutators ----------
-
-fn is_word(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-/// Word-boundary replacement without the regex crate. Applies all rules in a
-/// single left-to-right pass (longest key wins), so outputs are never re-matched.
-fn replace_words(src: &str, map: &BTreeMap<String, String>) -> String {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    'outer: while i < bytes.len() {
-        let prev_ok = i == 0 || !is_word(bytes[i - 1] as char);
-        if prev_ok {
-            for key in &keys {
-                let k = key.as_bytes();
-                if bytes[i..].starts_with(k) {
-                    let next = i + k.len();
-                    let next_ok = next >= bytes.len() || !is_word(bytes[next] as char);
-                    if next_ok {
-                        out.push_str(&map[*key]);
-                        i = next;
-                        continue 'outer;
-                    }
-                }
-            }
-        }
-        out.push(bytes[i] as char);
-        i += 1;
-    }
-    out
-}
-
-/// Plain (non-word-boundary) ordered substring replacement for literals.
-fn replace_literals(src: &str, map: &BTreeMap<String, String>) -> String {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
-    let mut out = src.to_string();
-    for key in keys {
-        out = out.replace(key.as_str(), &map[key]);
-    }
-    out
-}
-
-fn mutate_whitespace(src: &str, ext: &str) -> String {
-    let mut out = String::new();
-    for line in src.lines() {
-        out.push_str(line);
-        if !line.trim().is_empty() {
-            out.push_str("   "); // trailing spaces
-        }
-        out.push('\n');
-        out.push('\n'); // blank line between every line (indentation-safe)
-    }
-    if ext == "rs" {
-        // Whitespace is fully insignificant in Rust: also reindent everything.
-        out = out
-            .lines()
-            .map(|l| {
-                if l.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!("  {l}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push('\n');
-    }
-    out
-}
-
-fn mutate_comments(src: &str, ext: &str) -> String {
-    // `//` for the C-family grammars (rs/ts/go/kt); `#` only for Python.
-    let marker = if ext == "py" {
-        "# mutation noise"
-    } else {
-        "// mutation noise"
-    };
-    let mut out = String::new();
-    for line in src.lines() {
-        // Full-line comment before each nonempty line, at matching indentation.
-        if !line.trim().is_empty() {
-            let indent: String = line.chars().take_while(|c| *c == ' ').collect();
-            out.push_str(&indent);
-            out.push_str(marker);
-            out.push('\n');
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
 }
 
 // ---------- harness ----------
