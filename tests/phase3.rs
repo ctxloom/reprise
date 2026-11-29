@@ -820,3 +820,187 @@ function pollTwo(ids: number[], cap: number): number {
     assert_eq!(report.stats.api_signatures, 0);
     assert!(report.api_groups.is_empty(), "{:#?}", report.api_groups);
 }
+
+// ---------- inliner on the historical profile (TypeScript, Kotlin: no IR frontend) ----------
+//
+// The statement-site splice (`f(...);` and `return f(...)`) is the one TS/Kotlin can take: neither
+// language has an expression block, so a multi-statement callee at an expression site is skipped
+// (D17), exactly as in Python.
+
+const TS_CALLER_AND_HELPER: &str = r#"
+function normalizeReadings(values: number[], limit: number): number[] {
+  const cleaned: number[] = [];
+  for (const v of values) {
+    recordReading(cleaned, v, limit);
+  }
+  let total = 0;
+  for (const c of cleaned) {
+    total = total + c;
+  }
+  if (total > 500) {
+    cleaned.push(total / 2);
+  }
+  return cleaned;
+}
+
+function recordReading(cleaned: number[], v: number, limit: number): void {
+  if (v > limit) {
+    cleaned.push(limit);
+  } else if (v < 0) {
+    cleaned.push(0);
+  } else {
+    cleaned.push(v);
+  }
+}
+"#;
+
+const TS_HAND_INLINED: &str = r#"
+function normalizeReadingsFlat(values: number[], limit: number): number[] {
+  const cleaned: number[] = [];
+  for (const v of values) {
+    if (v > limit) {
+      cleaned.push(limit);
+    } else if (v < 0) {
+      cleaned.push(0);
+    } else {
+      cleaned.push(v);
+    }
+  }
+  let total = 0;
+  for (const c of cleaned) {
+    total = total + c;
+  }
+  if (total > 500) {
+    cleaned.push(total / 2);
+  }
+  return cleaned;
+}
+"#;
+
+const KT_CALLER_AND_HELPER: &str = r#"
+fun normalizeReadings(values: List<Double>, limit: Double): List<Double> {
+    val cleaned = mutableListOf<Double>()
+    for (v in values) {
+        recordReading(cleaned, v, limit)
+    }
+    var total = 0.0
+    for (c in cleaned) {
+        total = total + c
+    }
+    if (total > 500.0) {
+        cleaned.add(total / 2.0)
+    }
+    return cleaned
+}
+
+fun recordReading(cleaned: MutableList<Double>, v: Double, limit: Double) {
+    if (v > limit) {
+        cleaned.add(limit)
+    } else if (v < 0.0) {
+        cleaned.add(0.0)
+    } else {
+        cleaned.add(v)
+    }
+}
+"#;
+
+const KT_HAND_INLINED: &str = r#"
+fun normalizeReadingsFlat(values: List<Double>, limit: Double): List<Double> {
+    val cleaned = mutableListOf<Double>()
+    for (v in values) {
+        if (v > limit) {
+            cleaned.add(limit)
+        } else if (v < 0.0) {
+            cleaned.add(0.0)
+        } else {
+            cleaned.add(v)
+        }
+    }
+    var total = 0.0
+    for (c in cleaned) {
+        total = total + c
+    }
+    if (total > 500.0) {
+        cleaned.add(total / 2.0)
+    }
+    return cleaned
+}
+"#;
+
+fn assert_inline_converges(ext: &str, caller: &str, hand_inlined: &str) {
+    let report = scan_snippets(ext, &[caller, hand_inlined]);
+    assert!(
+        report.stats.calls_inlined >= 1 && report.stats.inline_variants >= 1,
+        "{ext}: the statement-site helper must be inlined: {:?}",
+        report.stats
+    );
+    let groups = pair_groups(&report, "inline-assisted");
+    assert_eq!(
+        groups.len(),
+        1,
+        "{ext}: caller and hand-inlined copy must converge through the inline tier: {:#?}",
+        report.groups
+    );
+    let chain = groups[0].inline_chain.as_ref().expect("inline chain");
+    assert!(
+        chain.iter().any(|c| c.contains("recordReading")),
+        "{ext}: chain must name the callee: {chain:?}"
+    );
+}
+
+#[test]
+fn inline_variant_converges_with_hand_inlined_copy_ts() {
+    assert_inline_converges("ts", TS_CALLER_AND_HELPER, TS_HAND_INLINED);
+}
+
+#[test]
+fn inline_variant_converges_with_hand_inlined_copy_kt() {
+    assert_inline_converges("kt", KT_CALLER_AND_HELPER, KT_HAND_INLINED);
+}
+
+#[test]
+fn mutual_recursion_pair_is_tagged_and_merged_ts_kt() {
+    let ts = r#"
+function evenSteps(n: number, acc: number, log: string[]): number {
+  if (n === 0) {
+    return acc;
+  }
+  log.push("even " + n);
+  return oddSteps(n - 1, acc + 2, log);
+}
+
+function oddSteps(n: number, acc: number, log: string[]): number {
+  if (n === 0) {
+    return acc + 1;
+  }
+  log.push("odd " + n);
+  return evenSteps(n - 1, acc * 2, log);
+}
+"#;
+    let kt = r#"
+fun evenSteps(n: Int, acc: Int, log: MutableList<String>): Int {
+    if (n == 0) {
+        return acc
+    }
+    log.add("even " + n)
+    return oddSteps(n - 1, acc + 2, log)
+}
+
+fun oddSteps(n: Int, acc: Int, log: MutableList<String>): Int {
+    if (n == 0) {
+        return acc + 1
+    }
+    log.add("odd " + n)
+    return evenSteps(n - 1, acc * 2, log)
+}
+"#;
+    for (ext, src) in [("ts", ts), ("kt", kt)] {
+        let report = scan_snippets(ext, &[src]);
+        assert_eq!(report.stats.scc_units, 2, "{ext}: {:?}", report.stats);
+        assert!(
+            report.stats.inline_variants >= 2,
+            "{ext}: SCC members should produce merged variants: {:?}",
+            report.stats
+        );
+    }
+}

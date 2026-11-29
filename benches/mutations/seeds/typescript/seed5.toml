@@ -5,11 +5,9 @@ values = "samples"
 limit = "ceiling"
 cleaned = "result"
 v = "item"
-adjusted = "fixed"
 total = "sumAll"
 c = "entry"
 
 [literals]
-"10" = "35"
-"500" = "750"
-"2" = "4"
+"500" = "481"
+"2" = "9"

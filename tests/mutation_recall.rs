@@ -315,8 +315,9 @@ fn phase2_mutation_recall_meets_gate() {
 
 /// Like `converges`, but with companion files in the corpus and accepting the
 /// `inline-assisted` tier (spec §5.4): the Phase-3 classes converge through
-/// the inliner, which is a weaker-but-counted tier per §6.
-fn converges_inline(seed: &Seed, variant_source: &str, companions: &[String]) -> bool {
+/// the inliner, which is a weaker-but-counted tier per §6. Returns the tier of the
+/// group joining seed and variant (the strongest-ranked one), or None.
+fn converges_inline(seed: &Seed, variant_source: &str, companions: &[String]) -> Option<String> {
     let dir = TempDir::new().unwrap();
     let seed_path = dir.path().join(format!("seed.{}", seed.ext));
     let variant_path = dir.path().join(format!("mutant.{}", seed.ext));
@@ -335,7 +336,7 @@ fn converges_inline(seed: &Seed, variant_source: &str, companions: &[String]) ->
                 "exact-normalized" | "near-normalized" | "inline-assisted"
             )
         })
-        .any(|g| {
+        .find(|g| {
             let files: Vec<_> = g.members.iter().map(|m| &m.file).collect();
             files
                 .iter()
@@ -344,6 +345,7 @@ fn converges_inline(seed: &Seed, variant_source: &str, companions: &[String]) ->
                     .iter()
                     .any(|f| f.ends_with(variant_path.file_name().unwrap()))
         })
+        .map(|g| g.tier.to_string())
 }
 
 /// Phase-3 gate (spec §8): inline-helper class recall ≥70%, mutual-recursion
@@ -353,6 +355,7 @@ fn phase3_mutation_recall_meets_gate() {
     let seeds = load_seeds();
     let mut results: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     let mut by_lang: ByLang = BTreeMap::new();
+    let mut via: Vec<String> = Vec::new();
 
     for seed in &seeds {
         for (class, variant) in load_variants(seed) {
@@ -365,8 +368,14 @@ fn phase3_mutation_recall_meets_gate() {
                 seed.name
             );
             let companions = load_companions(seed, &class);
-            let hit = converges_inline(seed, &variant, &companions);
+            let tier = converges_inline(seed, &variant, &companions);
+            let hit = tier.is_some();
             tally(&mut by_lang, &class, seed, hit);
+            let lang = seed.name.split_once('/').map_or("?", |(d, _)| d);
+            via.push(format!(
+                "    {class:<22} {lang:<11} {}",
+                tier.as_deref().unwrap_or("-")
+            ));
             let entry = results.entry(class.clone()).or_insert((0, 0));
             entry.1 += 1;
             if hit {
@@ -380,6 +389,13 @@ fn phase3_mutation_recall_meets_gate() {
         println!("  {class:<22} {hit}/{total}");
     }
     print_by_lang(&by_lang);
+    // The tier each variant converged through: a t4 cell that converges on the near
+    // tier is not exercising the inliner.
+    via.sort();
+    println!("  via tier:");
+    for line in &via {
+        println!("{line}");
+    }
 
     let recall = |class: &str| -> f64 {
         let (hit, total) = results

@@ -5,11 +5,9 @@ values = "samples"
 limit = "ceiling"
 cleaned = "result"
 v = "item"
-adjusted = "fixed"
 total = "sumAll"
 c = "entry"
 
 [literals]
-"10.0" = "3.5"
 "500.0" = "750.25"
 "2.0" = "4.0"

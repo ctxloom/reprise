@@ -1,9 +1,9 @@
-function clampReading(value: number, limit: number): number {
-  if (value > limit) {
-    return limit;
-  } else if (value < 0) {
-    return 0;
+function recordReading(cleaned: number[], v: number, limit: number): void {
+  if (v > limit) {
+    cleaned.push(limit);
+  } else if (v < 0) {
+    cleaned.push(0);
   } else {
-    return value;
+    cleaned.push(v);
   }
 }

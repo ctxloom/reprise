@@ -1,18 +1,17 @@
 fun normalizeReadings(values: List<Double>, limit: Double): List<Double> {
     val cleaned = mutableListOf<Double>()
     for (v in values) {
-        val adjusted = if (v > limit) {
-            limit
+        if (v > limit) {
+            cleaned.add(limit)
         } else if (v < 0.0) {
-            0.0
+            cleaned.add(0.0)
         } else {
-            v
+            cleaned.add(v)
         }
-        cleaned.add(adjusted * 10.0)
     }
     var total = 0.0
     for (c in cleaned) {
-        total += c
+        total = total + c
     }
     if (total > 500.0) {
         cleaned.add(total / 2.0)

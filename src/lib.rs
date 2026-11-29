@@ -321,7 +321,7 @@ fn extract_corpus(
                     let unit_start = units.len() as u32;
                     for (unit, tree) in extracted.units.iter().zip(&extracted.raw_trees) {
                         let shapes = inline::Shapes::for_lang(unit.lang, config);
-                        let body = crate::lang::child_field(tree, "body");
+                        let body = shapes.unit_body(tree);
                         let mut calls = Vec::new();
                         if let Some(b) = body {
                             inline::collect_call_sites(b, shapes, &mut calls, kw_arg);
@@ -1667,7 +1667,7 @@ mod tests {
             let tree = memo.unit(i);
             let tree = &tree;
             let shapes = inline::Shapes::for_lang(unit.lang, &cfg);
-            let body = lang::child_field(tree, "body");
+            let body = shapes.unit_body(tree);
             let expected_body_child_count = body.map(|b| b.children.len() as u32);
             let expected_body_tokens = body.map_or(0, |b| b.token_count());
             let expected_params = shapes.params(tree);
@@ -1756,17 +1756,14 @@ def nested(x):
         }
     }
 
-    /// A Kotlin unit's root has NO "body" FIELD at all (the grammar locates the
-    /// body by node kind, not by field — `src/lang/kotlin.rs`'s own doc
-    /// comment) — never `Some(empty)`. `body_child_count` must come out `None`,
-    /// not `Some(0)`, or `expand_unit`'s thin-delegation check
-    /// (`Some(n) if n <= 1`) would flip from "never fires" (today, since
-    /// `child_field(..).is_some_and(..)` is false on `None`) to "always fires"
-    /// for every Kotlin unit — silently disabling the inliner for the language.
+    /// A Kotlin unit's root has NO "body" FIELD (the grammar locates the body by node
+    /// kind), so the projection reads the body through `Shapes::unit_body`, which finds the
+    /// root's `block` child. Its child count is the statement count: the thin-delegation
+    /// check (`Some(n) if n <= 1`) sees the real body, as for every other language.
     #[test]
-    fn call_sites_projection_kotlin_body_child_count_is_none_not_zero() {
+    fn call_sites_projection_kotlin_body_is_the_block_child() {
         let cfg = Config::default();
-        let src = "fun add(a: Int, b: Int): Int {\n    return a + b\n}\n";
+        let src = "fun add(a: Int, b: Int): Int {\n    val s = a + b\n    return s\n}\n";
         let label_interner = crate::intern::LabelInterner::new();
         let fu = unit::extract_file_units_keep_raw(
             Path::new("fixture.kt"),
@@ -1779,16 +1776,10 @@ def nested(x):
         let tree = &fu.raw_trees[0];
         assert!(
             lang::child_field(tree, "body").is_none(),
-            "Kotlin grammar has no \"body\" field — this must stay None"
+            "Kotlin grammar has no \"body\" field"
         );
-        // Mirrors corpus_units_from's own projection-building line.
-        let body = lang::child_field(tree, "body");
-        let body_child_count = body.map(|b| b.children.len() as u32);
-        assert_eq!(
-            body_child_count, None,
-            "collapsing this to a bare 0 would make expand_unit's \
-             `body_child_count <= 1` check ALWAYS true for Kotlin, disabling \
-             its inliner outright"
-        );
+        let shapes = inline::Shapes::for_lang(lang::Lang::Kotlin, &cfg);
+        let body_child_count = shapes.unit_body(tree).map(|b| b.children.len() as u32);
+        assert_eq!(body_child_count, Some(2), "the body block's two statements");
     }
 }

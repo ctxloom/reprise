@@ -24,6 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 static BLOCK_LOWER: LazyLock<Kind> = LazyLock::new(|| Kind::intern("block"));
+static STATEMENT_BLOCK: LazyLock<Kind> = LazyLock::new(|| Kind::intern("statement_block"));
+static VALUE_ARGUMENTS: LazyLock<Kind> = LazyLock::new(|| Kind::intern("value_arguments"));
+static KT_RETURN_EXPRESSION: LazyLock<Kind> = LazyLock::new(|| Kind::intern("return_expression"));
+static KT_ASSIGNMENT: LazyLock<Kind> = LazyLock::new(|| Kind::intern("assignment"));
+static VALUE_ARGUMENT: LazyLock<Kind> = LazyLock::new(|| Kind::intern("value_argument"));
 /// Sentinel "no parent" kind for [`substitute`]'s root call — mirrors
 /// `normalize.rs`'s `abstract_idents::walk`, whose root call passes the SAME `""`
 /// sentinel (both feed `LanguageProfile::always_external`'s `parent_kind`, and
@@ -41,12 +46,14 @@ static PARAM_FIELD: LazyLock<Field> = LazyLock::new(|| Field::intern("param"));
 /// canonical IR (`normalizer = "ir"`). This is the only such shim: the api tier's
 /// call/loop/branch/return/tail queries are methods here, not a second enum.
 /// The `Historical` arm reproduces the per-language [`LanguageProfile`] hooks
-/// byte-for-byte; the `Ir` arm returns the canonical constants
+/// byte-for-byte, plus the few grammar shapes the historical trees do not share
+/// (TypeScript's `statement_block` body; Kotlin's unfielded body block, positional
+/// callee and wrapped `value_argument`s), keyed on the arm's [`Lang`]; the `Ir` arm returns the canonical constants
 /// (`docs/SIMILARITY-IR.md`), language-neutral except the expression-block
 /// distinction (only Rust has one — DECISIONS.md D17).
 #[derive(Clone, Copy)]
 pub enum Shapes {
-    Historical(&'static dyn LanguageProfile),
+    Historical(Lang, &'static dyn LanguageProfile),
     Ir(Lang),
 }
 
@@ -60,27 +67,39 @@ impl Shapes {
         if crate::unit::is_ir(lang, cfg) {
             Shapes::Ir(lang)
         } else {
-            Shapes::Historical(lang.profile())
+            Shapes::Historical(lang, lang.profile())
+        }
+    }
+
+    /// The unit's function body: its `body` field. Kotlin's grammar has no `body` field;
+    /// its body is the root's `block` child (an expression-bodied `fun f() = e` has none).
+    pub fn unit_body<'a>(&self, tree: &'a NormNode) -> Option<&'a NormNode> {
+        match self {
+            Shapes::Historical(Lang::Kotlin, _) => {
+                tree.children.iter().find(|c| c.kind == *BLOCK_LOWER)
+            }
+            _ => child_field(tree, "body"),
         }
     }
 
     pub(crate) fn call_kind(&self) -> Kind {
         match self {
-            Shapes::Historical(p) => p.call_kind(),
+            Shapes::Historical(_, p) => p.call_kind(),
             Shapes::Ir(_) => kind::id::CALL,
         }
     }
 
     fn block_kind(&self) -> Kind {
         match self {
-            Shapes::Historical(_) => *BLOCK_LOWER,
+            Shapes::Historical(Lang::TypeScript | Lang::Tsx, _) => *STATEMENT_BLOCK,
+            Shapes::Historical(..) => *BLOCK_LOWER,
             Shapes::Ir(_) => kind::id::BLOCK,
         }
     }
 
     pub(crate) fn params(&self, root: &NormNode) -> Option<Vec<Box<str>>> {
         match self {
-            Shapes::Historical(p) => p.inline_params(root),
+            Shapes::Historical(_, p) => p.inline_params(root),
             // The unit's `Var@param` children carry the simple `Raw` names; a
             // non-simple param (should not occur post-lowering) bails, as historical.
             Shapes::Ir(_) => {
@@ -112,7 +131,7 @@ impl Shapes {
             return None;
         }
         match self {
-            Shapes::Historical(_) => {
+            Shapes::Historical(..) => {
                 let f = self.callee(node)?;
                 if f.kind != *IDENTIFIER {
                     return None;
@@ -120,6 +139,9 @@ impl Shapes {
                 let Some(Label::Raw(name)) = &f.label else {
                     return None;
                 };
+                if let Shapes::Historical(Lang::Kotlin, _) = self {
+                    return kotlin_args(node).map(|args| (name.clone(), args));
+                }
                 let args = child_field(node, "arguments")?;
                 if args.children.iter().any(|a| a.kind == *KEYWORD_ARGUMENT) {
                     return None;
@@ -157,7 +179,11 @@ impl Shapes {
     /// The call node of a `f(...);` statement site (result discarded), else None.
     fn call_at_stmt<'a>(&self, child: &'a NormNode) -> Option<&'a NormNode> {
         match self {
-            Shapes::Historical(_) => (child.kind == *EXPRESSION_STATEMENT
+            // A Kotlin statement is the bare expression (no wrapper node).
+            Shapes::Historical(Lang::Kotlin, _) => {
+                (child.kind == self.call_kind()).then_some(child)
+            }
+            Shapes::Historical(..) => (child.kind == *EXPRESSION_STATEMENT
                 && child.children.len() == 1)
                 .then(|| &child.children[0]),
             // In the IR a bare expression IS the statement — a `Call` at block level.
@@ -167,7 +193,7 @@ impl Shapes {
 
     fn return_value<'a>(&self, stmt: &'a NormNode) -> Option<&'a NormNode> {
         match self {
-            Shapes::Historical(p) => p.return_value(stmt),
+            Shapes::Historical(_, p) => p.return_value(stmt),
             Shapes::Ir(_) => (stmt.kind == kind::id::RETURN && stmt.children.len() == 1)
                 .then(|| &stmt.children[0]),
         }
@@ -175,7 +201,7 @@ impl Shapes {
 
     fn make_return(&self, value: NormNode) -> NormNode {
         match self {
-            Shapes::Historical(p) => p.make_return(value),
+            Shapes::Historical(_, p) => p.make_return(value),
             Shapes::Ir(_) => {
                 let span = value.span;
                 let mut v = value;
@@ -187,7 +213,7 @@ impl Shapes {
 
     fn make_expr_stmt(&self, expr: NormNode) -> NormNode {
         match self {
-            Shapes::Historical(p) => p.make_expr_stmt(expr),
+            Shapes::Historical(_, p) => p.make_expr_stmt(expr),
             Shapes::Ir(_) => {
                 let mut e = expr;
                 e.field = None; // the bare expression is the statement
@@ -198,7 +224,7 @@ impl Shapes {
 
     fn make_expr_block(&self, span: (u32, u32), children: Vec<NormNode>) -> Option<NormNode> {
         match self {
-            Shapes::Historical(p) => p.make_expr_block(span, children),
+            Shapes::Historical(_, p) => p.make_expr_block(span, children),
             // Only Rust has an expression block (D17); Python/Go skip the site. The
             // caller (`ir_place_expr`) has already reshaped the block's tail value.
             Shapes::Ir(Lang::Rust) => {
@@ -211,7 +237,13 @@ impl Shapes {
     /// A statement-shaped node (vs a bare trailing expression to be reshaped).
     fn is_statement_like(&self, node: &NormNode) -> bool {
         match self {
-            Shapes::Historical(_) => is_statement_like(node),
+            // Kotlin's `return` and `=` are expression-kinded nodes, not `*_statement`s.
+            Shapes::Historical(Lang::Kotlin, _) => {
+                is_statement_like(node)
+                    || node.kind == *KT_RETURN_EXPRESSION
+                    || node.kind == *KT_ASSIGNMENT
+            }
+            Shapes::Historical(..) => is_statement_like(node),
             Shapes::Ir(_) => {
                 node.kind == kind::id::ASSIGN
                     || node.kind == kind::id::RETURN
@@ -230,7 +262,7 @@ impl Shapes {
     /// `pop_if(!is_statement_like)` semantics byte-for-byte.
     fn tail_value(&self, last: &NormNode) -> Option<NormNode> {
         match self {
-            Shapes::Historical(_) => (!is_statement_like(last)).then(|| last.clone()),
+            Shapes::Historical(..) => (!self.is_statement_like(last)).then(|| last.clone()),
             Shapes::Ir(_) => {
                 if let Some(v) = self.return_value(last) {
                     Some(v.clone())
@@ -245,24 +277,26 @@ impl Shapes {
 
     fn is_identifier(&self, kind: Kind) -> bool {
         match self {
-            Shapes::Historical(p) => p.is_identifier(kind.as_str()),
+            Shapes::Historical(_, p) => p.is_identifier(kind.as_str()),
             Shapes::Ir(_) => kind == kind::id::VAR,
         }
     }
 
     fn always_external(&self, kind: Kind, field: Option<Field>, parent_kind: Kind) -> bool {
         match self {
-            Shapes::Historical(p) => p.always_external(kind, field, parent_kind),
+            Shapes::Historical(_, p) => p.always_external(kind, field, parent_kind),
             // IR external names already carry `Label::External`, so a `Raw` match is
             // always a genuine local — nothing is structurally always-external here.
             Shapes::Ir(_) => false,
         }
     }
 
-    /// The callee subtree of a call: historical `function` field, IR `callee` field.
+    /// The callee subtree of a call: historical `function` field (Kotlin: the first
+    /// child, it has no field), IR `callee` field.
     pub(crate) fn callee<'a>(&self, node: &'a NormNode) -> Option<&'a NormNode> {
         match self {
-            Shapes::Historical(_) => child_field(node, "function"),
+            Shapes::Historical(Lang::Kotlin, _) => node.children.first(),
+            Shapes::Historical(..) => child_field(node, "function"),
             Shapes::Ir(_) => child_field(node, "callee"),
         }
     }
@@ -270,7 +304,7 @@ impl Shapes {
     /// The lowered loop core (historical `loop`/`while True`, IR `Loop`).
     pub(crate) fn is_loop(&self, node: &NormNode) -> bool {
         match self {
-            Shapes::Historical(p) => p.is_loop_core(node),
+            Shapes::Historical(_, p) => p.is_loop_core(node),
             Shapes::Ir(_) => node.kind == kind::id::LOOP,
         }
     }
@@ -278,7 +312,7 @@ impl Shapes {
     /// A branch-context node (historical if/match/try kinds, IR `Branch`).
     pub(crate) fn is_branch(&self, node: &NormNode) -> bool {
         match self {
-            Shapes::Historical(_) => is_branchy(node.kind),
+            Shapes::Historical(..) => is_branchy(node.kind),
             Shapes::Ir(_) => node.kind == kind::id::BRANCH,
         }
     }
@@ -286,7 +320,7 @@ impl Shapes {
     /// A return statement/expression (historical grammar kinds, IR `Return`).
     pub(crate) fn is_return(&self, node: &NormNode) -> bool {
         match self {
-            Shapes::Historical(_) => is_return_kind(node.kind),
+            Shapes::Historical(..) => is_return_kind(node.kind),
             Shapes::Ir(_) => node.kind == kind::id::RETURN,
         }
     }
@@ -299,10 +333,29 @@ impl Shapes {
     /// return fuses into its exit arm), which would leak `tail` onto the whole loop body.
     pub(crate) fn tail_node<'a>(&self, tree: &'a NormNode) -> Option<&'a NormNode> {
         match self {
-            Shapes::Historical(_) => child_field(tree, "body").and_then(|b| b.children.last()),
+            Shapes::Historical(..) => self.unit_body(tree).and_then(|b| b.children.last()),
             Shapes::Ir(_) => None,
         }
     }
+}
+
+/// A Kotlin call's positional arguments: `callee value_arguments{ value_argument{ e }… }`,
+/// each argument unwrapped. None for a named argument (`f(x = 1)`, two children) or a
+/// trailing lambda (a third call child): neither maps positionally.
+fn kotlin_args(node: &NormNode) -> Option<Vec<&NormNode>> {
+    let [_, args] = node.children.as_slice() else {
+        return None;
+    };
+    if args.kind != *VALUE_ARGUMENTS {
+        return None;
+    }
+    args.children
+        .iter()
+        .map(|a| match a.children.as_slice() {
+            [only] if a.kind == *VALUE_ARGUMENT => Some(only),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Branch-context kinds across the supported languages; post-normalization
@@ -526,25 +579,19 @@ impl DefTable {
 /// still filters by name exactly as before).
 #[derive(Debug, Clone)]
 pub struct UnitCallSites {
-    /// Root body's immediate child count — `None` when this unit's root has NO
-    /// "body" field at all (NOT the same as a body with 0 children): measured
-    /// against the real grammars, Kotlin's tree-sitter grammar has no `body`
-    /// FIELD whatsoever (the body is a same-kind child, located structurally —
-    /// `src/lang/kotlin.rs`'s own doc comment), so `child_field(unit, "body")`
-    /// is `None` for EVERY Kotlin unit; historical-mode (non-default) Go can
-    /// also produce a body-less declaration (an assembly-linked/`go:linkname`
-    /// func) since, unlike the IR path, the historical `normalize::convert`
-    /// does not synthesize a placeholder body. Collapsing this to a bare `u32`
-    /// (0 for both "no field" and "empty body") would flip `expand_unit`'s
-    /// `is_some_and(|b| b.children.len() <= 1)` thin-delegation check from
-    /// "never fires" to "always fires" for every Kotlin unit — silently
-    /// disabling the inliner for that language. Two independent readers:
+    /// Root body's immediate child count — `None` when [`Shapes::unit_body`] finds no
+    /// body at all (NOT the same as a body with 0 children): an expression-bodied Kotlin
+    /// `fun f() = e`, or a body-less historical-mode Go declaration (an
+    /// assembly-linked/`go:linkname` func; the historical `normalize::convert` does not
+    /// synthesize a placeholder body). Collapsing this to a bare `u32` (0 for both "no
+    /// body" and "empty body") would make `expand_unit`'s thin-delegation check fire for
+    /// every body-less unit. Two independent readers:
     /// `expand_unit`'s thin-delegation fast skip (`Some(n) if n <= 1` → no
     /// variant, D37) when THIS unit is a caller, and `try_expr_inline`'s
     /// `single` check (`def.body.children.len() == 1`, i.e. `Some(1)` here)
     /// when THIS unit is spliced as a callee — always `Some` in that reader,
     /// since `DefTable::build` only admits a unit as a `Def` when its body
-    /// field resolved.
+    /// resolved.
     pub body_child_count: Option<u32>,
     /// D18 basis (`max_callee_tokens`); moved from "computed in DefTable::build
     /// from a borrowed body" to "computed once at extraction."
@@ -744,8 +791,8 @@ pub fn expand_unit(
     // helper back in, so freshly-extracted helpers' wrappers would re-match
     // each other — reprise flagging its own recommended fix (user feedback,
     // D37). Real reimplemented-helper cases have surrounding code. WP-D:
-    // projection-based — `None` (no "body" field at all, e.g. every Kotlin
-    // unit) must NOT trigger this, only `Some(n) if n <= 1` — see
+    // projection-based — `None` (no body at all) must NOT trigger this, only
+    // `Some(n) if n <= 1` — see
     // `UnitCallSites::body_child_count`'s doc comment.
     if call_sites[unit_idx]
         .body_child_count
@@ -1130,7 +1177,7 @@ fn splice_body(def_idx: usize, args: Vec<NormNode>, ctx: &mut Ctx) -> Vec<NormNo
     // resolved (`UnitCallSites::body_child_count` was `Some`), so this always
     // finds one.
     let callee_tree = ctx.memo.unit(def.unit_idx);
-    let raw_body = child_field(&callee_tree, "body").expect(
+    let raw_body = ctx.shapes.unit_body(&callee_tree).expect(
         "a Def always has a body field — DefTable::build only admits units where \
          the projection's body_child_count resolved",
     );
