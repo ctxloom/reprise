@@ -397,6 +397,73 @@ mod tests {
         assert_eq!(v["matches"][0]["kind"], "near", "{out}");
     }
 
+    /// `dup_py`'s shape with one line negating `total` by the unary operator `op`. Two
+    /// spellings differing only in that operator anti-unify to one hole at the bare
+    /// operator token: within the divergence and hole budgets, but non-factorable.
+    fn unary_py(op: &str) -> String {
+        dup_py("enabled").replace(
+            "        total += 1\n",
+            &format!("        total += 1\n        total = {op}total\n"),
+        )
+    }
+
+    #[test]
+    fn find_similar_acceptance_is_productions() {
+        // MCP's near-clone acceptance must be production's (`is_accepted`): a pair
+        // whose only hole is a bare operator token is not factorable, so the CLI
+        // demotes it to weak-similarity, and MCP must not report it as a near clone.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path().join("existing.py"), &unary_py("-"));
+        let root = dir.path();
+        let snippet = unary_py("~");
+        let cfg = reprise::Config::load(root).unwrap();
+        let corpus = reprise::corpus_units(root, &cfg).unwrap();
+        let li = &corpus.label_interner;
+        let existing = corpus
+            .units
+            .iter()
+            .find(|u| u.name == "report")
+            .expect("the existing unit is extracted");
+        let cand = reprise::unit::units_from_source_with_interner(
+            &snippet,
+            reprise::lang::Lang::Python,
+            &cfg,
+            li,
+        )
+        .into_iter()
+        .max_by_key(|u| u.token_count)
+        .unwrap();
+        let ir = reprise::frontend::has_ir_frontend(reprise::lang::Lang::Python);
+        let outcome = reprise::au::anti_unify(
+            cand.tree.expect_resident(),
+            existing.tree.expect_resident(),
+            None,
+            ir,
+            li,
+        );
+        assert!(
+            outcome.divergence <= cfg.thresholds.max_divergence
+                && outcome.holes.len() as u32 <= cfg.thresholds.max_holes
+                && !outcome.factorable,
+            "within the divergence/hole budgets but non-factorable: divergence {} holes {} factorable {}",
+            outcome.divergence,
+            outcome.holes.len(),
+            outcome.factorable
+        );
+        assert!(
+            !reprise::matchtree::is_accepted(&outcome, &cfg),
+            "production does not accept the pair"
+        );
+
+        let out = find_similar_json(root.to_str().unwrap(), &snippet, "python").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            v["match_count"].as_u64().unwrap(),
+            0,
+            "MCP rejects the pair production rejects: {out}"
+        );
+    }
+
     #[test]
     fn find_similar_reuses_the_per_file_cache() {
         // §7 M1 / D46: find_similar must go through `reprise::corpus_units`, the
