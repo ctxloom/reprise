@@ -5,7 +5,7 @@
 //! so it is testable on its own. The `reprise-lsp` crate maps `Finding` onto
 //! `lsp_types::Diagnostic`.
 
-use reprise::report::Group;
+use reprise::report::{Group, Prominence};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -24,6 +24,9 @@ pub struct Finding {
     pub tier: String,
     /// `1 - divergence`.
     pub similarity: f64,
+    /// The group's report weight (D75), carried unchanged: an editor surface ranks a
+    /// `Micro` finding below a `Substantial` one (LSP: Hint vs Information severity).
+    pub prominence: Prominence,
     /// Stable group id and structural fingerprint — the latter keeps an editor
     /// alert identified across drift (renames/whitespace), mirroring SARIF's
     /// `partialFingerprints` choice (docs/SERVERS.md §4.2).
@@ -78,6 +81,7 @@ pub fn project(groups: &[Group]) -> Vec<FileFindings> {
                 line_span: m.line_span,
                 tier: group.tier.to_string(),
                 similarity,
+                prominence: group.prominence,
                 group_id: group.id.clone(),
                 fingerprint: group.fingerprint.clone(),
                 message,
@@ -111,7 +115,7 @@ mod tests {
         Group {
             id: "g1".into(),
             tier: Tier::NearNormalized,
-            prominence: reprise::report::Prominence::Substantial,
+            prominence: Prominence::Substantial,
             fingerprint: "abc".into(),
             token_count: 80,
             value: 1.0,
@@ -142,6 +146,26 @@ mod tests {
             // A member never lists itself as related.
             assert!(f.related.iter().all(|r| r.file != ff.file));
         }
+    }
+
+    #[test]
+    fn findings_carry_the_groups_prominence() {
+        let substantial = group(vec![member("a.rs", "alpha"), member("b.rs", "beta")]);
+        let mut micro = group(vec![member("c.rs", "gamma"), member("d.rs", "delta")]);
+        micro.prominence = Prominence::Micro;
+        let files = project(&[substantial, micro]);
+        let by_file = |f: &str| {
+            files
+                .iter()
+                .find(|ff| ff.file.as_path() == std::path::Path::new(f))
+                .unwrap()
+                .findings[0]
+                .prominence
+        };
+        assert_eq!(by_file("a.rs"), Prominence::Substantial);
+        assert_eq!(by_file("b.rs"), Prominence::Substantial);
+        assert_eq!(by_file("c.rs"), Prominence::Micro);
+        assert_eq!(by_file("d.rs"), Prominence::Micro);
     }
 
     #[test]

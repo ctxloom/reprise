@@ -39,6 +39,9 @@ The initial implementation, built in four phases against the Rev 9 spec
   macro invocation, a pattern) renders its children as `label(child, …)`, so holes inside
   it are visible: `macro_invocation(format, token_tree(STR, v0, ⟨h1⟩))`, not
   `macro_invocation`. Fingerprints and grouping are unchanged.
+- **LSP severity follows prominence.** A micro finding is a `Hint` diagnostic, a
+  substantial one `Information`; `data.prominence` carries the value. MCP `reprise_scan`
+  returns `prominence` on every group.
 
 ### Structural metrics — the `metrics` command
 - New report-only `reprise metrics <path>` with `--format terminal|json`, `--top N`,

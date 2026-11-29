@@ -268,6 +268,25 @@ mod tests {
     }
 
     #[test]
+    fn scan_json_groups_carry_prominence() {
+        // `reprise_scan` returns each group's report weight (D75) so an agent can
+        // weigh a micro finding below a substantial one, as the LSP does.
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path().join("a.py"), &dup_py("enabled"));
+        write(dir.path().join("b.py"), &dup_py("active"));
+        let out = scan_json(dir.path().to_str().unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let groups = v["groups"].as_array().unwrap();
+        assert!(!groups.is_empty(), "the near pair is reported: {out}");
+        for g in groups {
+            let p = g["prominence"]
+                .as_str()
+                .expect("every group has a prominence");
+            assert!(p == "substantial" || p == "micro", "prominence {p:?}");
+        }
+    }
+
+    #[test]
     fn find_similar_flags_a_reimplemented_helper() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path().join("existing.py"), &dup_py("enabled"));

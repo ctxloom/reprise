@@ -112,9 +112,12 @@ Two consumers, two surfaces, **one substrate**:
 Answering "is there room to make reprise an advisory LSP": **yes**, via these surfaces.
 
 ### 4.1 Advisory is native
-`DiagnosticSeverity.Hint` / `.Information` carry "FYI, not an error." Clone findings →
-`Information`; `inconsistent-update` (live drift) → `Warning` if we want it to nag,
-`Information` otherwise (configurable).
+`DiagnosticSeverity.Hint` / `.Information` carry "FYI, not an error." Clone findings map by
+the group's `prominence` (D75): `substantial` → `Information`, `micro` → `Hint`, and `data.prominence`
+carries the value. `reprise-server-core`'s `Finding.prominence` is the group's, unchanged. MCP
+`reprise_scan` / `reprise_check` return each group's `prominence` field as JSON. Planned:
+`inconsistent-update` (live drift) → `Warning` if we want it to nag, `Information` otherwise
+(configurable).
 
 ### 4.2 The group projection (mirror the SARIF choice exactly)
 Per clone `Group`: one diagnostic **per member**, all sharing `data.groupId` = `Group.id`
@@ -192,8 +195,8 @@ synthetic).
 - **M2 · MCP server — DONE (rmcp 2.1.0, stdio).** `reprise_scan`, `reprise_check`, and
   `reprise_find_similar` (append-and-rescan) — all proven end-to-end over the wire.
 - **M3 · LSP server** *(tower-lsp-server 0.23).* DONE (diagnostics slice): group→one-diagnostic-
-  per-member with `relatedInformation` (§4.2), Information severity, tier as `code`, fingerprint
-  in `data`; published on initialize + `didSave` via a spawn_blocking scan, stale cleared —
+  per-member with `relatedInformation` (§4.2), severity by prominence (Information, or Hint for
+  micro), tier as `code`, fingerprint and prominence in `data`; published on initialize + `didSave` via a spawn_blocking scan, stale cleared —
   proven over framed stdio. FOLLOW-ONS: `workspace/diagnostic` pull, CodeLens, hover,
   code-action pragmas, debounce.
 - **M4 · LSP live drift guardrail.** `inconsistent-update` on save vs baseline — the standout

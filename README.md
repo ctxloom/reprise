@@ -465,8 +465,8 @@ A language server on stdio, no arguments. Point your editor's LSP client at the
 
 It scans the workspace once the client finishes initializing, and rescans on
 save. Every member of every clone group becomes one diagnostic at its own
-location, at **Information** severity — this is advice about a design smell, and
-it is not an error. The tier (`near-normalized`, `exact-normalized`, …) is the
+location, at **Information** severity, or **Hint** for a micro group (`prominence`)
+— this is advice about a design smell, and it is not an error. The tier (`near-normalized`, `exact-normalized`, …) is the
 diagnostic's `code`, `reprise` is its `source`, and the message names how many
 members the group has and how similar they are.
 

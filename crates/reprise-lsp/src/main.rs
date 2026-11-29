@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use reprise::report::Prominence;
 use reprise_server_core::diagnostics::{self, Finding};
 use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::*;
@@ -169,9 +170,10 @@ fn range_of((start, end): (u32, u32)) -> Range {
     )
 }
 
-/// Map a neutral `Finding` onto an advisory LSP diagnostic: Information severity,
-/// tier as `code`, siblings as `relatedInformation`, and the stable identity
-/// (group id + structural fingerprint) in `data` for later code actions.
+/// Map a neutral `Finding` onto an advisory LSP diagnostic: severity from the group's
+/// prominence (D75: `Micro` → Hint, `Substantial` → Information), tier as `code`,
+/// siblings as `relatedInformation`, and the stable identity (group id + structural
+/// fingerprint) and prominence in `data` for later code actions.
 fn to_diagnostic(f: &Finding) -> Diagnostic {
     let related = f
         .related
@@ -185,7 +187,7 @@ fn to_diagnostic(f: &Finding) -> Diagnostic {
         .collect();
     Diagnostic {
         range: range_of(f.line_span),
-        severity: Some(DiagnosticSeverity::INFORMATION),
+        severity: Some(severity(f.prominence)),
         code: Some(NumberOrString::String(f.tier.clone())),
         source: Some("reprise".into()),
         message: f.message.clone(),
@@ -193,8 +195,17 @@ fn to_diagnostic(f: &Finding) -> Diagnostic {
         data: Some(serde_json::json!({
             "groupId": f.group_id,
             "fingerprint": f.fingerprint,
+            "prominence": f.prominence,
         })),
         ..Default::default()
+    }
+}
+
+/// A finding's severity: advisory either way, but a micro finding (D75) is the quieter Hint.
+fn severity(prominence: Prominence) -> DiagnosticSeverity {
+    match prominence {
+        Prominence::Substantial => DiagnosticSeverity::INFORMATION,
+        Prominence::Micro => DiagnosticSeverity::HINT,
     }
 }
 
@@ -231,6 +242,7 @@ mod tests {
             line_span: (1, 3),
             tier: "near-normalized".into(),
             similarity: 0.98,
+            prominence: Prominence::Substantial,
             group_id: "g".into(),
             fingerprint: "fp".into(),
             message: "msg".into(),
@@ -242,8 +254,28 @@ mod tests {
         };
         let d = to_diagnostic(&f);
         assert_eq!(d.severity, Some(DiagnosticSeverity::INFORMATION));
+        assert_eq!(d.data.as_ref().unwrap()["prominence"], "substantial");
         assert_eq!(d.source.as_deref(), Some("reprise"));
         assert_eq!(d.related_information.as_ref().unwrap().len(), 1);
         assert!(matches!(d.code, Some(NumberOrString::String(ref s)) if s == "near-normalized"));
+    }
+
+    #[test]
+    fn micro_finding_is_a_hint_substantial_is_information() {
+        let f = |prominence| Finding {
+            line_span: (1, 3),
+            tier: "near-normalized".into(),
+            similarity: 0.98,
+            prominence,
+            group_id: "g".into(),
+            fingerprint: "fp".into(),
+            message: "msg".into(),
+            related: vec![],
+        };
+        let micro = to_diagnostic(&f(Prominence::Micro));
+        assert_eq!(micro.severity, Some(DiagnosticSeverity::HINT));
+        assert_eq!(micro.data.as_ref().unwrap()["prominence"], "micro");
+        let substantial = to_diagnostic(&f(Prominence::Substantial));
+        assert_eq!(substantial.severity, Some(DiagnosticSeverity::INFORMATION));
     }
 }
