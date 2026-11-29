@@ -1004,3 +1004,54 @@ fun oddSteps(n: Int, acc: Int, log: MutableList<String>): Int {
         );
     }
 }
+
+const KT_API_A: &str = r#"
+fun syncWidgets(ids: List<Int>): Int {
+    var ok = 0
+    for (id in ids) {
+        val w = openWidget(id)
+        if (w > 10) {
+            flushWidget(w)
+            ok += 1
+        }
+    }
+    return finalizeRegistry(ok)
+}
+"#;
+
+const KT_API_B: &str = r#"
+fun auditWidgetBatch(batch: List<List<Int>>, limit: Int): Int {
+    var score = 0
+    var penalties = 0
+    for (pair in batch) {
+        val scaled = pair[0] * 3 + pair[1] % 97
+        val w = openWidget(scaled)
+        if (w > limit) {
+            flushWidget(w)
+            score += w * 2 + penalties
+        } else {
+            penalties += 3
+        }
+    }
+    return finalizeRegistry(score + penalties * 5)
+}
+"#;
+
+#[test]
+fn api_profile_pairs_structurally_different_reimplementations_kt() {
+    // Kotlin calls carry their callee as the first child (no  field); the api tier
+    // reads it through the same  as the inliner.
+    let report = scan_snippets("kt", &[KT_API_A, KT_API_B]);
+    assert_eq!(report.stats.api_signatures, 2, "{:?}", report.stats);
+    assert_eq!(report.api_groups.len(), 1, "{:#?}", report.api_groups);
+    let evidence = report.api_groups[0]
+        .template
+        .as_ref()
+        .expect("api finding needs evidence");
+    for name in ["openWidget", "flushWidget", "finalizeRegistry"] {
+        assert!(
+            evidence.contains(name),
+            "evidence missing {name}: {evidence}"
+        );
+    }
+}
