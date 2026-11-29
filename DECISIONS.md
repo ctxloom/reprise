@@ -192,7 +192,10 @@ comfortably rejected (unrelated pairs measure ≥0.27).
 
 Two hole classes count toward neither divergence nor the hole budget:
 (a) **consistent Local↔Local leaf pairs** — alpha-renaming discovered post hoc, the
-positional-cascade noise D2 predicted, not semantic divergence; (b) **synthetic
+positional-cascade noise D2 predicted, not semantic divergence. "Consistent" is checked
+(D88, IR path): a use-site rename hole is free only while the use-site locals the template
+pairs, exact matches included, form a bijection; a swap of two locals' roles is counted.
+Binding-site rename holes stay free. TypeScript and Kotlin keep the unchecked exemption; (b) **synthetic
 machinery gaps** — one-sided gaps consisting solely of lowering-generated guard/bind
 statements (`__has_next`/`__next`, ≤12 tokens), which are canonicalization artifacts
 of comparing folded REPEATs and differently-lowered loops. Both remain visible in
@@ -2709,9 +2712,75 @@ borrow expression's `mut` is part of the operator and selects different code (`g
 `&T` vs `&mut T` trait dispatch). Inside a macro's token tree `mut` is a keyword and stays out (D80).
 `EXTRACTION_VERSION` 13.
 
-**Measured** (scans of the D-dogfood trees, `out-binding-locals/eval-u1.txt`,
+**Measured** (capped scans of the 2026-11-28 dogfood trees, `out-binding-locals/eval-u1.txt`,
 `diff-u1-{self,ctxloom}.txt`): no labelled group of the 604 changes, at any strength. The reprise
 self-scan is byte-identical in groups; on ctxloom four unlabelled micro `exact-region` groups move
 (one dropped: a `for … in &request.files` region matched against `for … in &mut record.files`; three
 lose 1–2 tokens of value). `just bench-mutations` unchanged. `tests/au.rs`
 `rust_shared_vs_mutable_borrow_is_a_counted_hole` is un-ignored and green.
+
+## D87 — IR locals are numbered per binding, not per name (2026-11-29)
+
+**Decision.** `ir::pass::relabel_bindings` numbers each BINDING of a declared local, not each
+name. One shared pre-order walk over the binding fields every IR frontend already emits
+(`@param`, `@target`; Rust `let`/patterns, Python non-self-referential `=`, Go `:=`/`var`, C
+declarators): a binder starts a fresh index; an `Assign`'s targets bind after its value, so
+`let text = text.join(..)` reads the old `text`; a `Lambda` is a scope; a use reads the binding
+in force, or, before any binding, the name's first index. A name bound once is numbered exactly
+as before. `Edit::AbstractIdents { map }` keeps its shape; a rebound name appears once per
+binding, and the applier re-runs the walk over the map's names. Syntactic and local: no scope or
+type analysis. Lexical block scope is not modelled (Python has none, so it would be a
+per-language rule): after `{ let x = ..; }` a later `x` reads the inner binding. Python's
+`x = f(x)` is a mutation under the self-reference rule, so it is not a new binding.
+TypeScript and Kotlin keep per-name numbering: their `let`/`const`/`val`/`var` cannot be
+redeclared in one scope, so per name equals per binding there except for nested shadowing and
+lambda-parameter reuse. Design note: `out-binding-locals/design.md`.
+
+**Why.** Per-name numbering gave a shadowing rebinding the original's index, so
+`let text = ..; let text = text.join(..)` and `let block = ..; let text = block.join(..)`,
+which are alpha-equivalent, had different canonical forms, and D88's consistency check saw one
+local mapped to two (ctxloom `message_vars`, dogfood g31). Any name bijection preserves binding
+structure, so every pair of trees equal before stays equal; alpha-equivalent trees that differ
+only in name reuse now also converge. Fingerprints move for units that rebind a name
+(`EXTRACTION_VERSION` 13; the wild fingerprint digest and the `wild_ir` characterization
+snapshot are repinned, fingerprints only).
+
+**Measured** (capped scans, `out-binding-locals/strong-b.txt`, `eval-b.txt` against D86's scans):
+ctxloom's five `message_vars` copies, previously a 4-member exact group (other g4, strong), a
+near pair (near g31, strong) and an exact-region pair (other g55, strong), become ONE 5-member
+`exact-normalized` group, value 1056 (was 792 for the largest). The eval counts the three labels
+"dropped" because it matches by exact member set; each is a subset of the new group. Rescored:
+near g47 (strong) divergence 0.0328 → 0.0437, still substantial; marginal near g10 value
+438 → 312; marginal reprise g15/g56 and incidental g175 move slightly.
+
+## D88 — A rename hole is free only if the use-site locals form a bijection (2026-11-29)
+
+**Decision.** `au::count_inconsistent_renames` runs after the alignment. Every use-site `Local`
+leaf the template pairs is an edge `i ↔ j`: an exact match outside a hole (`i ↔ i`) or a rename
+hole. A use-site rename hole is counted when its `i` or its `j` has another partner. Binding
+sites (`@param`/`@target`) are left out on both counts and their rename holes stay free: binder
+lists align by tie-break (every local leaf is equally similar under masking), so a parameter list
+of another length pairs its binders arbitrarily, and a binder pairing says nothing a use does
+not. IR path only; it needs D87's numbering and the IR's binder fields, which TypeScript and
+Kotlin trees lack, so they keep D14's unchecked exemption.
+
+**Why.** `au::hole` marked every Local↔Local leaf hole `rename_only`, so swapped or opposite
+comparisons (`total < count` vs `count < total`, and A1 orientation makes `total > count` the
+same swap) anti-unified as identical: divergence 0, no counted hole (`tests/au.rs`, red tests
+from the relational batch, now un-ignored and green). The trial fix, counting a rename hole when
+either local is also matched exactly ("anchored"), moved five strong ctxloom groups. Two causes:
+per-name numbering (fixed by D87) and binder-list alignment, which dropped keyed_book from near
+g27. A full bijection over uses is stricter than the anchored rule: it also catches a swap under a
+positional cascade, where no local matches itself (`python_swap_under_a_positional_cascade_is_counted`).
+
+**Measured** (capped scans, `out-binding-locals/`): anchored + D87 still dropped g27 (strong,
+`strong-anch.txt`). A tie-break that preferred equal local indices in the alignment recovered g27
+but demoted reprise g127 (strong) from near to weak and moved five others (`strong-tie.txt`):
+under the D2 cascade an equal index is not evidence of identity, so it was dropped. Leaving
+binders out recovered g27 with both the anchored and the bijection rule; the two gave identical
+scans on both corpora (`usea-*`/`useb-*`). Against the 6a45f87 baseline (`moves-final-vs-base.txt`,
+`eval-final.txt`): no strong group is lost or demoted beyond D87's three-into-one merge and g47's
+rescore. Marginal and incidental: near g281 (marginal, fix) and g959 (marginal, ok) and g760
+(incidental, fp) drop; near g500 (marginal) re-tiers near → exact-region micro; reprise g25, g27,
+g210 and near g334 rescore. `just bench-mutations` unchanged; the positional-cascade and
+two-spellings guards stay green.

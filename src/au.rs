@@ -37,8 +37,8 @@ pub struct Hole {
     pub tokens_b: u32,
     pub factorable: bool,
     /// False for zero-cost holes: consistent Local↔Local renames (alpha-
-    /// renaming discovered post hoc) and synthetic loop-machinery gaps
-    /// (`__has_next`/`__next` — canonicalization artifacts, not divergence).
+    /// renaming discovered post hoc — see [`count_inconsistent_renames`]) and synthetic
+    /// loop-machinery gaps (`__has_next`/`__next` — canonicalization artifacts, not divergence).
     pub counted: bool,
     /// Caller-own (source-present, not spliced) nodes among `tokens_a`/`tokens_b`.
     pub own_a: u32,
@@ -127,6 +127,10 @@ struct Ctx<'a> {
     has_next_sym: LSym,
     next_sym: LSym,
     holes: HashMap<(u128, u128), (u32, Hole)>,
+    /// Use-site Local↔Local leaf holes, keyed by hole id: `(a's local index, b's local
+    /// index)`. Zero-cost only if they are a CONSISTENT renaming (D14) — decided after the
+    /// alignment by [`count_inconsistent_renames`], which needs the whole template.
+    renames: HashMap<u32, (u32, u32)>,
     next_hole: u32,
     /// Every node of BOTH input trees, hashed ONCE, bottom-up, before the DP starts
     /// (`fingerprint::tree_hashes`). Pre-order, so a node's subtree is a contiguous
@@ -303,6 +307,7 @@ pub fn anti_unify(
         has_next_sym: li.intern("__has_next"),
         next_sym: li.intern("__next"),
         holes: HashMap::new(),
+        renames: HashMap::new(),
         next_hole: 0,
         hashes,
         index,
@@ -321,6 +326,7 @@ pub fn anti_unify(
         origin.own_b_distinct = origin.own_own;
     }
     let template_tokens = template.token_count();
+    count_inconsistent_renames(&template, &ctx.renames, &mut ctx.holes);
     let holes: Vec<Hole> = {
         let mut hs: Vec<(u32, Hole)> = ctx.holes.into_values().collect();
         hs.sort_by_key(|(id, _)| *id);
@@ -358,6 +364,66 @@ pub fn anti_unify(
         source_divergence,
         factorable,
     }
+}
+
+/// D14's "consistent Local↔Local leaf pairs": a rename hole is alpha-renaming — zero-cost —
+/// only while the locals the template pairs at USE sites form a bijection. Every use-site
+/// `Local` leaf the alignment pairs is an edge `i ↔ j`: an exact match outside a hole
+/// (`i ↔ i`) or a rename hole. A rename hole whose `i` is paired with any other local, or whose
+/// `j` is, is not a renaming but a swap of roles — `total < count` vs `count < total`, which A1
+/// orientation also makes of `total > count` — and is counted.
+///
+/// Binding sites (`@param`/`@target`) are left out on both counts: binder lists align
+/// arbitrarily (every local leaf is equally similar under masking, so a parameter list of
+/// another length pairs its binders by tie-break), and a binder pairing says nothing a use does
+/// not. Their rename holes stay free. Needs locals numbered per binding (D87): per name, a
+/// shadowing rebinding maps one index to two. IR path only (see [`hole`]).
+fn count_inconsistent_renames(
+    template: &NormNode,
+    renames: &HashMap<u32, (u32, u32)>,
+    holes: &mut HashMap<(u128, u128), (u32, Hole)>,
+) {
+    if renames.is_empty() {
+        return;
+    }
+    /// Use-site locals the template matches exactly (`i ↔ i`).
+    fn anchors(node: &NormNode, out: &mut HashSet<u32>) {
+        if node.kind == *HOLE {
+            return;
+        }
+        if let Some(Label::Local(i)) = node.label
+            && !is_binder(node)
+        {
+            out.insert(i);
+        }
+        for c in &node.children {
+            anchors(c, out);
+        }
+    }
+    let mut anchored = HashSet::new();
+    anchors(template, &mut anchored);
+    let mut a_to_b: HashMap<u32, HashSet<u32>> = HashMap::new();
+    let mut b_to_a: HashMap<u32, HashSet<u32>> = HashMap::new();
+    let edges = anchored
+        .iter()
+        .map(|&i| (i, i))
+        .chain(renames.values().copied());
+    for (i, j) in edges {
+        a_to_b.entry(i).or_default().insert(j);
+        b_to_a.entry(j).or_default().insert(i);
+    }
+    for (id, hole) in holes.values_mut() {
+        if let Some((i, j)) = renames.get(id)
+            && (a_to_b[i].len() > 1 || b_to_a[j].len() > 1)
+        {
+            hole.counted = true;
+        }
+    }
+}
+
+/// A local at its binding site (`@param`/`@target`, the IR's binding fields).
+fn is_binder(node: &NormNode) -> bool {
+    matches!(node.field, Some(f) if f == crate::ir::field::id::PARAM || f == crate::ir::field::id::TARGET)
 }
 
 fn labels_equal(a: &NormNode, b: &NormNode) -> bool {
@@ -636,11 +702,22 @@ fn hole(a: &NormNode, b: &NormNode, ctx: &mut Ctx) -> NormNode {
             ctx.next_hole += 1;
             // Holes at bare operator tokens capture partial constructs (§5.6).
             let factorable = !(is_op_token(a) || is_op_token(b));
-            // Consistent Local↔Local leaf pairs are alpha-renaming, not drift.
-            let rename_only = a.children.is_empty()
-                && b.children.is_empty()
-                && matches!(&a.label, Some(Label::Local(_)))
-                && matches!(&b.label, Some(Label::Local(_)));
+            // Local↔Local leaf pairs are alpha-renaming, not drift — provisionally: the
+            // use-site ones that turn out inconsistent are counted after alignment.
+            let rename_only = match (&a.label, &b.label) {
+                (Some(Label::Local(i)), Some(Label::Local(j)))
+                    if a.children.is_empty() && b.children.is_empty() =>
+                {
+                    // Checked on the IR path only: its locals are numbered per binding and
+                    // its binders carry `@param`/`@target`. The historical (TS/Kotlin)
+                    // trees have neither, so their renames keep D14's blanket exemption.
+                    if ctx.ir && !(is_binder(a) || is_binder(b)) {
+                        ctx.renames.insert(id, (*i, *j));
+                    }
+                    true
+                }
+                _ => false,
+            };
             let (tokens_a, tokens_b) = (ctx.tokens(a), ctx.tokens(b));
             let (own_a, own_b) = (ctx.own_tokens(a), ctx.own_tokens(b));
             ctx.holes.insert(

@@ -92,20 +92,12 @@ fn assert_sound_and_stable(
 
 // ---------- Local↔Local holes are zero-cost only when CONSISTENT (D14) ----------
 //
-// The three swap tests below are IGNORED pending a design ruling. The local fix (count a
-// Local↔Local hole when either local is also aligned with itself elsewhere in the template)
-// makes them pass and keeps `just bench-mutations` unchanged, but it moves 5 labelled STRONG
-// ctxloom groups (one dropped, four rescored or re-tiered). Two existing behaviours make D14's
-// blanket exemption load-bearing: locals are numbered by NAME, so a shadowed rebinding
-// (`let text = …; let text = text.join(…)` vs `let block = …; let text = block.join(…)`) maps one
-// local to two; and every local leaf is equally similar under masking, so a parameter list of
-// different length aligns its locals arbitrarily. A swap hole cannot be told from those two
-// without binding-based numbering or local-aware alignment.
-//
 // D14 exempts "consistent Local↔Local leaf pairs" — alpha-renaming — from divergence and the hole
 // budget. A swap of two locals' roles (`total < count` vs `count < total`, which is also what A1
 // orientation makes of `total > count`) is NOT a renaming: the same locals align as themselves
-// everywhere else in the unit. Opposite comparisons must cost a counted hole.
+// everywhere else in the unit. Opposite comparisons must cost a counted hole. The check
+// (`au::count_inconsistent_renames`) counts a use-site rename hole unless the aligned use-site
+// locals form a bijection; it needs locals numbered per binding (D87).
 
 /// AU of the single units of `a` and `b` under the default config: `(divergence, counted holes)`.
 fn au_cost(lang: Lang, a: &str, b: &str) -> (f64, usize) {
@@ -146,7 +138,6 @@ fn assert_diverges(lang: Lang, a: &str, b: &str) {
 }
 
 #[test]
-#[ignore = "design ruling needed: a counted swap hole moves 5 labelled STRONG ctxloom groups (shadowing + arbitrary local alignment); see the section comment"]
 fn python_opposite_comparison_is_a_counted_hole() {
     assert_diverges(
         Lang::Python,
@@ -156,7 +147,6 @@ fn python_opposite_comparison_is_a_counted_hole() {
 }
 
 #[test]
-#[ignore = "design ruling needed: a counted swap hole moves 5 labelled STRONG ctxloom groups (shadowing + arbitrary local alignment); see the section comment"]
 fn python_swapped_comparison_operands_are_a_counted_hole() {
     // No `>` anywhere: the swap alone, without A1 orientation, is the trigger.
     assert_diverges(
@@ -167,7 +157,6 @@ fn python_swapped_comparison_operands_are_a_counted_hole() {
 }
 
 #[test]
-#[ignore = "design ruling needed: a counted swap hole moves 5 labelled STRONG ctxloom groups (shadowing + arbitrary local alignment); see the section comment"]
 fn rust_opposite_comparison_is_a_counted_hole() {
     assert_diverges(
         Lang::Rust,
@@ -209,4 +198,41 @@ fn python_positional_cascade_renames_stay_zero_cost() {
     let b = a.replace("    total = 0\n", "    seen = 0\n    total = 0\n");
     let (_, holes) = au_cost(Lang::Python, &a, &b);
     assert_eq!(holes, 1, "only the inserted `seen = 0` may cost a hole");
+}
+
+/// The shadowing case D87's binding numbering exists for, at the AU level: a rebinding of the
+/// same name (`let text = …; let text = text.join(…)`) against a fresh name (`let block = …;
+/// let text = block.join(…)`) is a consistent rename and costs nothing. Per-name numbering
+/// gave the two `text` bindings one index, so the consistency check saw that local mapped to
+/// two (ctxloom's `message_vars`, dogfood g31).
+#[test]
+fn rust_shadowed_rebinding_vs_fresh_name_is_a_free_rename() {
+    let a = rs_unit(
+        "let text = records.to_vec();\n    let text = text.join(\",\");\n    let ok = text.len() < count;",
+    );
+    let b = a
+        .replace("let text = records", "let block = records")
+        .replace("let text = text.join", "let text = block.join");
+    assert_eq!(au_cost(Lang::Rust, &a, &b), (0.0, 0));
+}
+
+/// The bijection catches a swap with NO exact anchor: an offset of two leading parameters
+/// shifts every index, so no local aligns with itself, and `put(a, b); put(b, a)` against
+/// `put(c, d); put(c, d)` maps each local to two. The consistent counterpart costs only the
+/// parameter gap.
+#[test]
+fn python_swap_under_a_positional_cascade_is_counted() {
+    let a = "def f(a, b):\n    put(a, b)\n    put(b, a)\n";
+    let swapped = "def f(z, w, c, d):\n    put(c, d)\n    put(c, d)\n";
+    let renamed = "def f(z, w, c, d):\n    put(c, d)\n    put(d, c)\n";
+    let (_, consistent) = au_cost(Lang::Python, a, renamed);
+    let (_, swap) = au_cost(Lang::Python, a, swapped);
+    assert_eq!(
+        consistent, 1,
+        "a consistent rename costs only the parameter gap"
+    );
+    assert!(
+        swap > consistent,
+        "the swap must cost more than the gap: {swap}"
+    );
 }
