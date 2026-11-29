@@ -85,10 +85,11 @@ bench-mutations-historical:
 # `matchtree::build_reps` — against canonical alternatives (minhash-lsh,
 # winnowing/MOSS, sourcerer-rare) that implement the SAME trait bench-side, judged
 # by a retriever-independent oracle (verify-on-union ACCEPT + synthetic mutants).
-# Fidelity is automatic: the incumbent IS the production code, not a reconstruction.
-# Pass roots as extra args (default: src). Mirrors `just bench-mutations`.
-bench-retrieval *ROOTS:
-    cargo run --release --example bakeoff -- {{ROOTS}}
+# Fidelity is automatic: the incumbent IS the production code, not a reconstruction,
+# and the oracle verifies through the shipping `matchtree::verify_pair` cascade.
+# Pass one root as an extra arg (default: src). Mirrors `just bench-mutations`.
+bench-retrieval *ROOT:
+    cargo run --release --example bakeoff -- {{ROOT}}
 
 # Fetch the opt-in real-world benchmark corpus (benches/corpus submodules,
 # pinned to release tags — see benches/corpus/README.md); not fetched on clone.

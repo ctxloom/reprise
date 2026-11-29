@@ -357,11 +357,6 @@ fn near_groups_for_lang(
     li: &crate::intern::LabelInterner,
     spill_dir: Option<&Path>,
 ) -> Vec<NearGroup> {
-    let ir = crate::unit::is_ir(lang, cfg);
-    // The historical `LanguageProfile` is anti_unify's structural oracle ONLY on the historical
-    // path; the IR path answers those predicates from canonical-IR kinds, so bind a profile
-    // solely when `!ir` and pass `None` otherwise (keeps the IR path off `LanguageProfile`).
-    let profile = (!ir).then(|| lang.profile());
     let debug_timing = std::env::var_os("REPRISE_TIMING").is_some();
     let mut t = std::time::Instant::now();
     let mut mark = |label: &str| {
@@ -395,64 +390,14 @@ fn near_groups_for_lang(
     stats.candidates_total += candidates.len();
     mark("pair-counting");
 
-    // ---- verify: the `retrieval.filters` cascade, then anti_unify. Plain pairs
-    // first, then variant pairs (inline pairs are excluded when a stronger tier
+    // ---- verify: [`verify_pair`] (the `retrieval.filters` cascade, then anti_unify). Plain
+    // pairs first, then variant pairs (inline pairs are excluded when a stronger tier
     // already grouped the bases, which needs the plain outcomes known). Verification
     // is per-pair independent — parallelized with order-preserving collects, so
     // grouping stays deterministic. `coverage` already ran in the landmark retriever
     // (its landmark-candidacy-scoped phase); the remaining filters run here. ----
-    let filters = active_filters(cfg);
-    enum Verify {
-        /// Rejected by a filter; carries the canonical name of the FIRST filter that
-        /// failed (the cascade short-circuits), so the funnel splits per filter.
-        FilterRejected(&'static str),
-        DivergenceRejected,
-        Verified(AuOutcome),
-    }
-    let verify = |i: usize, j: usize| -> Verify {
-        // Filter cascade: pure predicates over the shared per-pair evidence, a
-        // short-circuiting AND (order is result-invariant — a conjunction — so it
-        // sets only cost). Evidence is memoized in Ctx, computed once for all filters.
-        let ctx = Ctx::new(&reps[i], &reps[j], cfg);
-        for &(name, f) in &filters {
-            if !f(&ctx) {
-                return Verify::FilterRejected(name);
-            }
-        }
-        // ── FIXED TERMINAL VERIFY: anti_unify ────────────────────────────────────
-        // anti_unify is deliberately kept OUT of `retrieval.filters` and pinned here
-        // as the terminal, for two reasons — both of which a future edit tempted to
-        // "just add it to the list" must reckon with:
-        //   1. It is a PRODUCER, not a predicate: it yields the match itself (the AU
-        //      template + divergence), not a pass/fail. Leaving it out keeps the
-        //      filter list homogeneous — pure predicates only — with no producer/
-        //      filter type-union or capability flag, and nothing can misorder it.
-        //   2. It is by far the DOMINANT per-pair cost. `au::anti_unify` recursively
-        //      aligns the two units' trees — a Needleman-Wunsch DP (`au::au_list`),
-        //      O(n·m) in the aligned child-list lengths at each level — orders of
-        //      magnitude heavier than the cheap filters (hash-set intersections for
-        //      coverage, one-vote-per-bin histogram counts for offset-histogram /
-        //      h-tree). The ENTIRE filter cascade exists to minimize how many pairs
-        //      reach this call: on self, 24.6k raw candidates prune to 8.1k AU calls
-        //      yielding 453 verified pairs. Coverage does nearly all of the cutting
-        //      (≈ −44% of the flood). h-tree, STACKED behind the offset-histogram as it
-        //      ships, adds only ≈2% more (recall-neutral) — most of what it can reject
-        //      the histogram has already rejected. It is kept because that residue is
-        //      genuinely orthogonal (Δdepth, not Δoffset) and near-free, not because it
-        //      is a major cut. So AU runs ONCE, last, only on filter-survivors.
-        let (ua, ub) = (reps[i].unit_idx, reps[j].unit_idx);
-        // Materialize the PAIR (the one true pair-of-trees consumer): a plain
-        // borrow under the gate, an `Arc` handle out of the pack LRU over it.
-        // The handles live for exactly this call — eviction can't invalidate
-        // them, and dropping them returns the memory bound to the LRU.
-        let ta = units[ua].tree.materialize(tree_pack);
-        let tb = units[ub].tree.materialize(tree_pack);
-        let outcome = au::anti_unify(&ta, &tb, profile, ir, li);
-        if outcome.divergence > cfg.thresholds.max_divergence {
-            return Verify::DivergenceRejected;
-        }
-        Verify::Verified(outcome)
-    };
+    let verify =
+        |i: usize, j: usize| verify_pair(units, tree_pack, &reps[i], &reps[j], lang, cfg, li);
 
     let mut plain_cands: Vec<(usize, usize)> = Vec::new();
     let mut inline_cands: Vec<(usize, usize)> = Vec::new();
@@ -470,18 +415,19 @@ fn near_groups_for_lang(
 
     let mut accepted: Vec<VerifiedPair> = Vec::new();
     let mut weak: Vec<VerifiedPair> = Vec::new();
-    let plain_verified: Vec<Verify> = plain_cands.par_iter().map(|&(i, j)| verify(i, j)).collect();
+    let plain_verified: Vec<PairVerdict> =
+        plain_cands.par_iter().map(|&(i, j)| verify(i, j)).collect();
     for (&(i, j), v) in plain_cands.iter().zip(plain_verified) {
         let outcome = match v {
-            Verify::FilterRejected(name) => {
+            PairVerdict::FilterRejected(name) => {
                 record_filter_reject(stats, name);
                 continue;
             }
-            Verify::DivergenceRejected => {
+            PairVerdict::DivergenceRejected => {
                 stats.divergence_rejected += 1;
                 continue;
             }
-            Verify::Verified(outcome) => outcome,
+            PairVerdict::Verified(outcome) => outcome,
         };
         stats.verified_pairs += 1;
         let pair = VerifiedPair {
@@ -490,8 +436,7 @@ fn near_groups_for_lang(
             outcome,
             chains: Vec::new(),
         };
-        if pair.outcome.holes.len() <= cfg.thresholds.max_holes as usize && pair.outcome.factorable
-        {
+        if is_accepted(&pair.outcome, cfg) {
             accepted.push(pair);
         } else {
             weak.push(pair);
@@ -514,29 +459,29 @@ fn near_groups_for_lang(
         // A stronger tier already owns the pair, or it is a D3 tautology.
         !exact_pairs.contains(&key) && !plain_keys.contains(&key) && !tautological(units, ua, ub)
     });
-    let inline_verified: Vec<Verify> = inline_cands
+    let inline_verified: Vec<PairVerdict> = inline_cands
         .par_iter()
         .map(|&(i, j)| verify(i, j))
         .collect();
     let mut inline_best: BTreeMap<(usize, usize), VerifiedPair> = BTreeMap::new();
     for (&(i, j), v) in inline_cands.iter().zip(inline_verified) {
         let outcome = match v {
-            Verify::FilterRejected(name) => {
+            PairVerdict::FilterRejected(name) => {
                 record_filter_reject(stats, name);
                 continue;
             }
-            Verify::DivergenceRejected => {
+            PairVerdict::DivergenceRejected => {
                 stats.divergence_rejected += 1;
                 continue;
             }
-            Verify::Verified(outcome) => outcome,
+            PairVerdict::Verified(outcome) => outcome,
         };
         // Count the verify-survivor here — pre-acceptance, the SAME point as the
         // plain path — so `verified_pairs` means the same thing on both paths.
         stats.verified_pairs += 1;
         // Near-normalized acceptance criteria; no weak demotion — a weak
         // inline match is noise, not a verbose-only finding.
-        if outcome.holes.len() > cfg.thresholds.max_holes as usize || !outcome.factorable {
+        if !is_accepted(&outcome, cfg) {
             continue;
         }
         // Source-present scoring (D72): the match must stand on caller-own text, not on
@@ -1182,12 +1127,99 @@ fn merge_counts(
     out
 }
 
+/// One candidate pair's verify verdict ([`verify_pair`]).
+#[doc(hidden)]
+pub enum PairVerdict {
+    /// Rejected by a filter; carries the canonical name of the FIRST filter that
+    /// failed (the cascade short-circuits), so the funnel splits per filter.
+    FilterRejected(&'static str),
+    /// anti_unify ran, and the divergence exceeds `thresholds.max_divergence`.
+    DivergenceRejected,
+    Verified(AuOutcome),
+}
+
+/// THE near-tier verify of one candidate pair: the `retrieval.filters` cascade, then
+/// anti_unify. The near tier calls this for every size-gated candidate, and the retrieval
+/// bake-off (`examples/bakeoff.rs`) calls it as its oracle, so the bench verifies with the
+/// shipping cascade, not a copy of it. The size gate ([`size_gate_passes`]) runs before it,
+/// and the accept/weak split ([`is_accepted`]) after it.
+///
+/// The trees are materialized from `tree_pack` only once the filters pass. Whether the pair
+/// runs the IR or the historical normalizer's structural oracle is derived from `lang`.
+#[doc(hidden)]
+pub fn verify_pair(
+    units: &[Unit],
+    tree_pack: Option<&crate::pack::Pack<crate::tree::NormNode>>,
+    a: &RepData,
+    b: &RepData,
+    lang: Lang,
+    cfg: &Config,
+    li: &crate::intern::LabelInterner,
+) -> PairVerdict {
+    // Filter cascade: pure predicates over the shared per-pair evidence, a
+    // short-circuiting AND (order is result-invariant — a conjunction — so it
+    // sets only cost). Evidence is memoized in Ctx, computed once for all filters.
+    let ctx = Ctx::new(a, b, cfg);
+    for (name, f) in active_filters(cfg) {
+        if !f(&ctx) {
+            return PairVerdict::FilterRejected(name);
+        }
+    }
+    // ── FIXED TERMINAL VERIFY: anti_unify ────────────────────────────────────
+    // anti_unify is deliberately kept OUT of `retrieval.filters` and pinned here
+    // as the terminal, for two reasons — both of which a future edit tempted to
+    // "just add it to the list" must reckon with:
+    //   1. It is a PRODUCER, not a predicate: it yields the match itself (the AU
+    //      template + divergence), not a pass/fail. Leaving it out keeps the
+    //      filter list homogeneous — pure predicates only — with no producer/
+    //      filter type-union or capability flag, and nothing can misorder it.
+    //   2. It is by far the DOMINANT per-pair cost. `au::anti_unify` recursively
+    //      aligns the two units' trees — a Needleman-Wunsch DP (`au::au_list`),
+    //      O(n·m) in the aligned child-list lengths at each level — orders of
+    //      magnitude heavier than the cheap filters (hash-set intersections for
+    //      coverage, one-vote-per-bin histogram counts for offset-histogram /
+    //      h-tree). The ENTIRE filter cascade exists to minimize how many pairs
+    //      reach this call: on self, 24.6k raw candidates prune to 8.1k AU calls
+    //      yielding 453 verified pairs. Coverage does nearly all of the cutting
+    //      (≈ −44% of the flood). h-tree, STACKED behind the offset-histogram as it
+    //      ships, adds only ≈2% more (recall-neutral) — most of what it can reject
+    //      the histogram has already rejected. It is kept because that residue is
+    //      genuinely orthogonal (Δdepth, not Δoffset) and near-free, not because it
+    //      is a major cut. So AU runs ONCE, last, only on filter-survivors.
+    //
+    // Materialize the PAIR (the one true pair-of-trees consumer): a plain
+    // borrow under the gate, an `Arc` handle out of the pack LRU over it.
+    // The handles live for exactly this call — eviction can't invalidate
+    // them, and dropping them returns the memory bound to the LRU.
+    let ta = units[a.unit_idx].tree.materialize(tree_pack);
+    let tb = units[b.unit_idx].tree.materialize(tree_pack);
+    // The historical `LanguageProfile` is anti_unify's structural oracle ONLY on the historical
+    // path; the IR path answers those predicates from canonical-IR kinds, so bind a profile
+    // solely when `!ir` and pass `None` otherwise (keeps the IR path off `LanguageProfile`).
+    let ir = crate::unit::is_ir(lang, cfg);
+    let profile = (!ir).then(|| lang.profile());
+    let outcome = au::anti_unify(&ta, &tb, profile, ir, li);
+    if outcome.divergence > cfg.thresholds.max_divergence {
+        return PairVerdict::DivergenceRejected;
+    }
+    PairVerdict::Verified(outcome)
+}
+
+/// The near tier's accept/weak split of a verified pair: at most `thresholds.max_holes`
+/// holes, and factorable. A plain pair that fails it is a weak-similarity finding; an
+/// inline pair that fails it is dropped.
+#[doc(hidden)]
+pub fn is_accepted(outcome: &AuOutcome, cfg: &Config) -> bool {
+    outcome.holes.len() <= cfg.thresholds.max_holes as usize && outcome.factorable
+}
+
 /// O(1) pre-AU gate: divergence ≤ `max_divergence` is impossible when token
 /// counts differ by more than ~(1 + 2·max_divergence)×, because the size
 /// difference alone must land in counted holes. The slack term absorbs
 /// zero-cost machinery holes (D14). Skipping these candidates loses nothing
 /// the divergence gate wouldn't reject, at none of the AU cost.
-fn size_gate_passes(ta: u32, tb: u32, cfg: &Config) -> bool {
+#[doc(hidden)]
+pub fn size_gate_passes(ta: u32, tb: u32, cfg: &Config) -> bool {
     let (lo, hi) = (u64::from(ta.min(tb)), u64::from(ta.max(tb)));
     let ratio = 1.0 + 2.0 * cfg.thresholds.max_divergence + 0.15;
     hi as f64 <= lo as f64 * ratio + 64.0

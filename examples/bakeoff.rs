@@ -22,20 +22,20 @@
 //!      triples): the ablation isolating whether the constellation earns its keep.
 //!
 //! Oracles (retriever-independent):
-//!   (A) verify-on-union — union all retrievers' candidates, run the trusted verify chain
-//!       (size gate -> offset histogram -> anti_unify); pairs that ACCEPT = the positive
-//!       set. recall = fraction of that verified-union surfaced.
+//!   (A) verify-on-union — union all retrievers' candidates, run the shipping verify chain
+//!       (`matchtree::size_gate_passes` -> `matchtree::verify_pair`, i.e. the configured
+//!       `retrieval.filters` cascade then anti_unify -> `matchtree::is_accepted`); pairs that
+//!       ACCEPT = the positive set. recall = fraction of that verified-union surfaced.
 //!   (B) synthetic — bench-mutations seed<->mutant pairs, known clones by construction.
 //!
-//! Usage: cargo run --release --example bakeoff -- [<root> ...]   (default root: src)
+//! Usage: cargo run --release --example bakeoff -- [<root>]   (one root per run; default: src)
 
 use rayon::prelude::*;
-use reprise::au;
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use reprise::digest::UnitDigest;
 use reprise::intern::LabelInterner;
 use reprise::lang::Lang;
-use reprise::matchtree::{self, RepData, RetrievalStats, Retriever};
+use reprise::matchtree::{self, PairVerdict, RepData, RetrievalStats, Retriever};
 use reprise::unit::{self, Unit};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -56,11 +56,10 @@ fn fold128(h: u128) -> u64 {
 // ============================ shared substrate: the REAL RepData ============================
 
 /// One language partition: the REAL production reps (`matchtree::build_reps`) plus the
-/// language metadata the oracle's anti_unify needs. Every retriever and the oracle read
+/// language the oracle's verify needs. Every retriever and the oracle read
 /// this same substrate, so any difference is attributable to the retrieval *scheme*.
 struct LangCorpus<'d> {
     lang: Lang,
-    ir: bool,
     reps: Vec<RepData<'d>>,
 }
 
@@ -77,8 +76,7 @@ fn build_lang_corpus<'d>(
     if reps.len() < 2 {
         return None;
     }
-    let ir = cfg.normalize.normalizer == Normalizer::Ir && reprise::frontend::has_ir_frontend(lang);
-    Some(LangCorpus { lang, ir, reps })
+    Some(LangCorpus { lang, reps })
 }
 
 /// The fused per-unit digests (production `digest::compute`) the substrate borrows
@@ -404,92 +402,34 @@ fn retrievers(bag_sets: &[Vec<u128>]) -> Vec<(&'static str, Box<dyn Retriever + 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Verdict {
     SizeRej,
-    HistRej,
+    FilterRej,
     DivRej,
     Weak,
     Accept,
 }
 
-fn size_gate_passes(ta: u32, tb: u32, cfg: &Config) -> bool {
-    let (lo, hi) = (u64::from(ta.min(tb)), u64::from(ta.max(tb)));
-    let ratio = 1.0 + 2.0 * cfg.thresholds.max_divergence + 0.15;
-    hi as f64 <= lo as f64 * ratio + 64.0
-}
-
-/// Offset-delta diagonal over the shared floor-3 subtrees (the trusted §5.6 verify, the
-/// SAME logic the pipeline's `offset-histogram` filter runs — reproduced here over the
-/// public `RepData::offsets` so the oracle is retriever-independent).
-fn offset_histogram_passes(a: &RepData, b: &RepData, cfg: &Config) -> bool {
-    let (oa, ob) = (a.offsets(), b.offsets());
-    let min_inventory = oa.len().min(ob.len()) as u32;
-    let needed = cfg.histogram_min_votes().max(min_inventory / 8);
-    let mut bins: HashMap<i64, u32> = HashMap::new();
-    let mut best = 0u32;
-    let mut hash_bins: Vec<i64> = Vec::with_capacity(16);
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < oa.len() && j < ob.len() {
-        if best >= needed {
-            return true;
-        }
-        match oa.hash(i).cmp(&ob.hash(j)) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                let (offs_a, _) = oa.row(i);
-                let (offs_b, _) = ob.row(j);
-                hash_bins.clear();
-                for &va in offs_a.iter().take(4) {
-                    for &vb in offs_b.iter().take(4) {
-                        let bin = (i64::from(va) - i64::from(vb)) / 4;
-                        if !hash_bins.contains(&bin) {
-                            hash_bins.push(bin);
-                        }
-                    }
-                }
-                for &bin in &hash_bins {
-                    let v = bins.entry(bin).or_insert(0);
-                    *v += 1;
-                    best = best.max(*v);
-                }
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    best >= needed
-}
-
-#[allow(clippy::too_many_arguments)]
+/// The shipping near-tier verify, called — not copied: the size gate, then
+/// `matchtree::verify_pair` (the `retrieval.filters` cascade and anti_unify), then the
+/// accept/weak split. The oracle is retriever-independent because every retriever's
+/// candidates go through this same chain.
 fn verify(
-    ua: &Unit,
-    ub: &Unit,
+    units: &[Unit],
     a: &RepData,
     b: &RepData,
-    profile: &'static dyn reprise::lang::LanguageProfile,
-    ir: bool,
+    lang: Lang,
     cfg: &Config,
     li: &LabelInterner,
 ) -> Verdict {
-    if !size_gate_passes(ua.token_count, ub.token_count, cfg) {
+    let (ua, ub) = (&units[a.unit_idx()], &units[b.unit_idx()]);
+    if !matchtree::size_gate_passes(ua.token_count, ub.token_count, cfg) {
         return Verdict::SizeRej;
     }
-    if !offset_histogram_passes(a, b, cfg) {
-        return Verdict::HistRej;
+    match matchtree::verify_pair(units, None, a, b, lang, cfg, li) {
+        PairVerdict::FilterRejected(_) => Verdict::FilterRej,
+        PairVerdict::DivergenceRejected => Verdict::DivRej,
+        PairVerdict::Verified(outcome) if matchtree::is_accepted(&outcome, cfg) => Verdict::Accept,
+        PairVerdict::Verified(_) => Verdict::Weak,
     }
-    let outcome = au::anti_unify(
-        ua.tree.expect_resident(),
-        ub.tree.expect_resident(),
-        (!ir).then_some(profile),
-        ir,
-        li,
-    );
-    if outcome.divergence > cfg.thresholds.max_divergence {
-        return Verdict::DivRej;
-    }
-    if outcome.holes.len() > cfg.thresholds.max_holes as usize || !outcome.factorable {
-        return Verdict::Weak;
-    }
-    Verdict::Accept
 }
 
 // ============================ runner ============================
@@ -591,16 +531,7 @@ fn verify_union(
             let (la, ra) = rep_of_unit[&ua];
             let (_lb, rb) = rep_of_unit[&ub];
             let lc = &run.langs[la];
-            verify(
-                &units[ua],
-                &units[ub],
-                &lc.reps[ra],
-                &lc.reps[rb],
-                lc.lang.profile(),
-                lc.ir,
-                cfg,
-                li,
-            )
+            verify(units, &lc.reps[ra], &lc.reps[rb], lc.lang, cfg, li)
         })
         .collect();
     let mut accept = HashSet::new();
@@ -750,36 +681,26 @@ fn build_synthetic(
 // ============================ main ============================
 
 fn main() {
+    // One root per run: `reprise::corpus_units` mints one label interner per call, and the
+    // oracle anti-unifies every pair of units, so they must all share one interner.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let roots: Vec<PathBuf> = if args.is_empty() {
-        vec![PathBuf::from("src")]
-    } else {
-        args.iter().map(PathBuf::from).collect()
+    let root = match args.as_slice() {
+        [] => PathBuf::from("src"),
+        [one] => PathBuf::from(one),
+        _ => {
+            eprintln!("usage: bakeoff [<root>]  (one root per run)");
+            std::process::exit(2);
+        }
     };
+    let roots = [&root];
     let mut cfg = Config::default();
     cfg.cache.mode = reprise::config::CacheMode::Off;
     cfg.inline.enabled = false; // plain units only
 
-    // ---- collect real corpus ----
-    // ONE shared interner for the whole real-corpus `units` vec: every file's units land in
-    // this single Vec and get cross-compared (verify_union -> verify -> au::anti_unify), so
-    // their `Label::External`/`LitKept` LSyms must all resolve against the same interner.
-    let label_interner = reprise::intern::LabelInterner::new();
-    let mut units: Vec<Unit> = Vec::new();
-    for root in &roots {
-        let files = reprise::walk::collect_files(root, &cfg).expect("collect_files");
-        for (path, lang) in files {
-            let Ok(src) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            if reprise::walk::is_generated(&src, &cfg) {
-                continue;
-            }
-            let (fus, _rep) =
-                unit::extract_file_units_with_interner(&path, &src, lang, &cfg, &label_interner);
-            units.extend(fus);
-        }
-    }
+    // ---- collect real corpus: the sanctioned walk + extract path ----
+    let corpus = reprise::corpus_units(&root, &cfg).expect("corpus_units");
+    let label_interner = corpus.label_interner;
+    let units: Vec<Unit> = corpus.units;
     let n_units = units.len();
     let digests = build_digests(&units, &cfg, &label_interner);
     let bag_sets = build_bag_sets(&units, &cfg, &label_interner);

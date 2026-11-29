@@ -300,7 +300,7 @@ hole-context-hash reconstruction); MinHash uses a lightweight multiply-add permu
 for LSH bucketing — a stronger family could shift its low-flood curve slightly; index-build vs query
 time reported combined (as `query-ms`), with `idx-entries` as the peak-footprint proxy.
 
-Bench file: `examples/bakeoff.rs` (run `cargo run --release --example bakeoff -- [root…]`, default `src`).
+Bench file: `examples/bakeoff.rs` (run `cargo run --release --example bakeoff -- [root]`, one root per run, default `src`).
 
 ## 0.6 Implementation — the two validated levers shipped (2026-07-05, `stark-mixed-front`)
 
