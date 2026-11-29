@@ -380,8 +380,10 @@ retired for new ones.
 | `jscpd` | jscpd-JSON — drop into an existing jscpd pipeline. |
 
 Every group carries a `prominence`: `"substantial"` or `"micro"`. A micro group — an
-`exact-region` below `[report] micro_region_tokens`, or a `near-normalized` group below
-`[report] micro_near_tokens` that is not replicated across three members in two files — is
+`exact-region` below `[report] micro_region_tokens`, a `near-normalized` group below
+`[report] micro_near_tokens` that is not replicated across three members in two files, or an
+`exact-normalized` copy of a unit below the unit floor that passes the micro-exact admission
+gate (`[thresholds] micro_exact_*`) — is
 still reported, but ranks below every substantial group, never fails `check` (nor does an
 inconsistent update of it), is emitted at
 SARIF level `note`, and is counted apart in the summary line

@@ -44,6 +44,14 @@ fn assert_digest_matches_tree(
         reprise::ir::substance::boilerplate_mass(tree, li),
         "boilerplate_mass drift on {name}"
     );
+    // micro-exact admission features: `group::exact_features`, directly (plain units).
+    if let Some(f) = d.exact_features {
+        assert_eq!(
+            f,
+            reprise::group::exact_features(tree),
+            "exact_features drift on {name}"
+        );
+    }
 
     // RepData substrate: decompose against the existing `subtree_inventory` (floor 3,
     // MaskedLocals — the exact build_reps parameters) + an independent depth oracle.

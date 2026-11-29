@@ -2508,3 +2508,51 @@ version, so snapshots from before this field are never read.
 **Measured.** No scan output changes (check-only). bench-mutations unchanged
 (`u3b-bench-mutations.txt`). This matters more after D82, which adds micro `exact-normalized`
 groups to the IU-tracked tiers.
+
+## D82 — Micro-exact: below-floor exact duplicates are micro `exact-normalized` groups (2026-11-28)
+
+**The finding** (`out-micro-exact-eval/verdict.md`, 90 labels on ctxloom 328f9f3 and the
+reprise baseline tree). Units below the unit floor (33 on the IR path) enter no tier, so a small
+helper copied across a module or crate boundary, often while a shareable original exists, is
+never reported. D75's micro prominence only re-ranks groups that already exist. An earlier
+prototype (75d3edb) reported them in their own tier and section; no token floor alone reached
+0.70 strong-or-marginal. A feature gate did, on held-out data: G1 ∨ G2 below, 0.75 on a
+24-group holdout, no labelled strong group lost. External-name and subtree IDF ranking did not
+beat the existing `value` and is not used.
+
+**Decision.** `group::build_exact_groups` runs a second `(lang, fingerprint)` bucket pass over
+plain units with `micro_exact_min_tokens <= tokens < floor` and emits the admitted groups as
+`exact-normalized`. `group::prominence` (now given the whole `Config`) classifies an
+`exact-normalized` group below the floor as micro, so they rank last, never gate `check`
+(including inconsistent updates of them, D81), and are SARIF `note`. No new tier, section or
+report field. Admission (`micro_exact_admits`): distinct node kinds ≥ `micro_exact_min_kinds`
+(8; a native node's tag counts as a kind) AND (copies in ≥ 2 files with ≥ 2 distinct external
+names, OR bucketed literals ≤ `micro_exact_max_literal_buckets` (0)). `micro_exact_min_tokens`
+(15) bounds the bucket pass; `0` disables it. Containment suppression is the same mechanism:
+main groups are checked against main groups only (unchanged), micro groups against main and
+micro together, so a micro copy nested in a reported unit is not reported and can never
+suppress a main group. The features (`group::ExactFeatures`) come from one tree walk, carried by
+the fused digest over the memory gate (`UnitDigest::exact_features`, pinned by
+`tests/digest_oracle.rs`). Digests are per-scan and never cached, so this needs no
+`EXTRACTION_VERSION` bump. Micro-exact groups count in the duplication ratios like every other
+micro group. Rejected buckets: `stats.micro_exact_rejected`.
+
+**Measured** (cold capped scans, against D80's build; `out-precision-2/u4-eval-vs-u3a.txt`,
+`u4-tier-diff.txt`, `u4-micro-eval.txt`):
+- **0 of 604 dogfood labels change.** Substantial counts are identical in every section. No group
+  is removed except 12 ctxloom micro `exact-region` runs between the same units, now subsumed by
+  the micro-exact group over them (`sequence_regions_subsumed` 597 → 609).
+- Added: reprise 11 (8 main, 3 test section), ctxloom 130 (128 main, 2 test). Rejected
+  buckets: 24 and 81. Duplicated-token share 13.14% → 13.39% (reprise), 5.73% → 6.06% (ctxloom).
+- On the evaluator's 90 labels, matched by member set: 42 land, 0.81 strong-or-marginal,
+  0.17 strong. Holdout: 24 of 24 land, 0.75 / 0.12; stratified: 18 of 66 land, 0.89 / 0.22. All
+  7 labelled strong groups land. The landed gate differs from the evaluator's feature gate on 2
+  labels: ctxloom m103 (marginal) lands with 8 kinds where the evaluator counted 7 (D80's kept
+  operator), and reprise m15 (incidental) lands with 3 of its 4 members (the fourth's
+  fingerprint moved with D80).
+- bench-mutations unchanged in every class (`u4-bench-mutations.txt`).
+
+**Limits.** The gate was fitted on one reviewer's labels from two Rust corpora; the holdout is
+24 groups. Go, Python and C unit sizes differ and are unmeasured, and the pass is on for every
+language. Strong-only precision is low (about 1 in 8): this surfaces candidates at micro
+weight, it does not assert them.

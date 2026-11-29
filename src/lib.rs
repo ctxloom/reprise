@@ -969,9 +969,10 @@ pub fn scan_source(
 
     // ---- exact tier (P7 bucketing; plain) + inline-assisted exact matches ----
     let digests_opt = gate.over.then_some(digests.as_slice());
-    let (exact, below_floor) =
-        group::build_exact_groups(&units, digests_opt, config, &label_interner);
-    stats.units_below_floor = below_floor;
+    let exact_tier = group::build_exact_groups(&units, digests_opt, config, &label_interner);
+    stats.units_below_floor = exact_tier.below_floor;
+    stats.micro_exact_rejected = exact_tier.micro_exact_rejected;
+    let exact = exact_tier.groups;
     let inline_exact =
         group::build_inline_exact_groups(&units, digests_opt, config, &label_interner);
 
@@ -1359,7 +1360,7 @@ pub fn scan_source(
     // line all read `Group::prominence`. A group built micro (a literal-table internal
     // repeat under `literal_table_repeats = "micro"`, D73) stays micro.
     for g in main.iter_mut().chain(test_groups.iter_mut()) {
-        g.prominence = g.prominence.max(group::prominence(g, &config.report));
+        g.prominence = g.prominence.max(group::prominence(g, config));
     }
     for g in main
         .iter()
@@ -1533,7 +1534,7 @@ mod tests {
                     })
                     .collect(),
             };
-            g.prominence = group::prominence(&g, &cfg.report);
+            g.prominence = group::prominence(&g, &cfg);
             g
         };
         let mut gs = vec![

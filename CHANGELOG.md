@@ -36,6 +36,12 @@ The initial implementation, built in four phases against the Rev 9 spec
   punctuation are still dropped. Macros stay unexpanded (D44).
 - **An inconsistent update of a micro group is micro (D81).** The finding carries its base
   group's prominence (stored in the base-state snapshot), so it never fails `check`.
+- **Micro-exact (D82).** Exact duplicates of units below the unit floor are reported as
+  `exact-normalized` groups at `prominence: micro` when they pass an admission gate: at
+  least `[thresholds] micro_exact_min_tokens` (15) tokens and `micro_exact_min_kinds` (8)
+  distinct node kinds, and either cross-file with two external names or at most
+  `micro_exact_max_literal_buckets` (0) bucketed literals. No new tier or section; they
+  never gate `check`. Rejections are counted in `stats.micro_exact_rejected`.
 - **`prominence` on every group (D75).** `"substantial"` or `"micro"`, one
   classification for both micro notions: `exact-region` below `micro_region_tokens`,
   and — new — `near-normalized` below `[report] micro_near_tokens` (60) unless

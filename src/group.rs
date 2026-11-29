@@ -10,25 +10,116 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Exact tier (plain units only): returns groups plus their member unit
-/// indices (the indices feed sequence-tier subsumption) and the below-floor
-/// count. Variants are handled by `build_inline_exact_groups`. `digests` is
-/// index-aligned with `units` (the fused digest pass carries the ranking's
-/// boilerplate mass, so this tier reads no trees).
+/// What the micro-exact admission gate reads off one unit's canonical tree (D82). Every member
+/// of an exact bucket has the same values: the fingerprint covers kinds, external names and
+/// literal buckets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExactFeatures {
+    /// Distinct node kinds; a native node counts as `kind[tag]`, so each native tag is a kind.
+    pub distinct_kinds: u32,
+    /// Distinct external names, native tags excluded.
+    pub external_names: u32,
+    /// Bucketed literals (occurrences, not distinct).
+    pub literal_buckets: u32,
+}
+
+/// The micro-exact admission features of one tree (the fused digest carries them over the
+/// memory gate; `tests/digest_oracle.rs` pins the two equal).
+pub fn exact_features(tree: &crate::tree::NormNode) -> ExactFeatures {
+    use crate::tree::Label;
+    use std::collections::HashSet;
+    fn walk<'a>(n: &'a crate::tree::NormNode, f: &mut impl FnMut(&'a crate::tree::NormNode)) {
+        f(n);
+        for c in &n.children {
+            walk(c, f);
+        }
+    }
+    let mut kinds: HashSet<(crate::intern::Kind, Option<crate::intern::LSym>)> = HashSet::new();
+    let mut externals: HashSet<crate::intern::LSym> = HashSet::new();
+    let mut literal_buckets = 0u32;
+    walk(tree, &mut |n| {
+        let native = crate::ir::kind::is_native(n.kind.as_str());
+        match &n.label {
+            Some(Label::External(sym)) if native => {
+                kinds.insert((n.kind, Some(*sym)));
+            }
+            Some(Label::External(sym)) => {
+                kinds.insert((n.kind, None));
+                externals.insert(*sym);
+            }
+            Some(Label::LitBucket(_)) => {
+                kinds.insert((n.kind, None));
+                literal_buckets += 1;
+            }
+            _ => {
+                kinds.insert((n.kind, None));
+            }
+        }
+    });
+    ExactFeatures {
+        distinct_kinds: kinds.len() as u32,
+        external_names: externals.len() as u32,
+        literal_buckets,
+    }
+}
+
+/// The micro-exact admission gate (D82; measured 0.75 strong-or-marginal on a 24-group holdout,
+/// no labelled strong group lost): enough distinct kinds, and either a cross-file copy with at
+/// least two external names, or (any group) at most `micro_exact_max_literal_buckets` bucketed
+/// literals. Token size is gated by the caller's bucket selection.
+fn micro_exact_admits(f: &ExactFeatures, cross_file: bool, cfg: &Config) -> bool {
+    let t = &cfg.thresholds;
+    f.distinct_kinds >= t.micro_exact_min_kinds
+        && ((cross_file && f.external_names >= 2)
+            || f.literal_buckets <= t.micro_exact_max_literal_buckets)
+}
+
+/// `build_exact_groups` output.
+pub struct ExactTier {
+    /// Exact-normalized groups with their member unit indices (the indices feed sequence-tier
+    /// subsumption and the exact pair set): the units at or above the floor, then the
+    /// micro-exact groups below it.
+    pub groups: Vec<(Group, Vec<usize>)>,
+    /// Plain units under the unit floor (micro-exact members included).
+    pub below_floor: u32,
+    /// Below-floor exact buckets (≥ 2 members, ≥ `micro_exact_min_tokens`) the admission
+    /// gate rejected.
+    pub micro_exact_rejected: u32,
+}
+
+/// Exact tier (plain units only). Units at or above the unit floor bucket by
+/// `(lang, fingerprint)`; units with `micro_exact_min_tokens <= tokens < floor` bucket in a
+/// second map whose groups pass [`micro_exact_admits`] and are emitted as the same tier,
+/// classified micro by [`prominence`] (D82). Containment suppression (spec §5.6) is the same
+/// mechanism for both: a main group is checked against main groups only (unchanged by the
+/// micro pass), a micro group against main and micro groups together, so a micro copy nested
+/// in a reported unit is never reported twice and can never suppress a main group.
+/// Variants are handled by `build_inline_exact_groups`. `digests` is index-aligned with
+/// `units` (the fused digest carries the ranking's boilerplate mass and the admission
+/// features, so this tier reads no trees over the memory gate).
 pub fn build_exact_groups(
     units: &[Unit],
     digests: Option<&[crate::digest::UnitDigest]>,
     cfg: &Config,
     li: &crate::intern::LabelInterner,
-) -> (Vec<(Group, Vec<usize>)>, u32) {
+) -> ExactTier {
+    let floor = cfg.min_unit_floor();
+    let micro_floor = cfg.thresholds.micro_exact_min_tokens;
     let mut below_floor = 0u32;
     let mut buckets: BTreeMap<(Lang, u128), Vec<usize>> = BTreeMap::new();
+    let mut micro_buckets: BTreeMap<(Lang, u128), Vec<usize>> = BTreeMap::new();
     for (idx, unit) in units.iter().enumerate() {
         if unit.variant.is_some() {
             continue;
         }
-        if unit.token_count < cfg.min_unit_floor() {
+        if unit.token_count < floor {
             below_floor += 1;
+            if micro_floor > 0 && unit.token_count >= micro_floor {
+                micro_buckets
+                    .entry((unit.lang, unit.fingerprint))
+                    .or_default()
+                    .push(idx);
+            }
             continue;
         }
         buckets
@@ -41,17 +132,41 @@ pub fn build_exact_groups(
         .into_values()
         .filter(|members| members.len() >= 2)
         .collect();
-
     let contained = contained_flags(units, &raw_groups);
-    let kept: Vec<&Vec<usize>> = raw_groups
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !contained[*i])
-        .map(|(_, g)| g)
+
+    let mut micro_exact_rejected = 0u32;
+    let micro_raw: Vec<Vec<usize>> = micro_buckets
+        .into_values()
+        .filter(|members| members.len() >= 2)
+        .filter(|members| {
+            let rep = members[0];
+            let features = match digests {
+                Some(d) => d[rep]
+                    .exact_features
+                    .expect("a plain unit's digest carries its exact features"),
+                None => exact_features(units[rep].tree.expect_resident()),
+            };
+            let cross_file = members.iter().any(|&i| units[i].file != units[rep].file);
+            let admitted = micro_exact_admits(&features, cross_file, cfg);
+            micro_exact_rejected += u32::from(!admitted);
+            admitted
+        })
         .collect();
+    let micro_contained: Vec<bool> = if micro_raw.is_empty() {
+        Vec::new()
+    } else {
+        let all: Vec<Vec<usize>> = raw_groups.iter().chain(&micro_raw).cloned().collect();
+        contained_flags(units, &all).split_off(raw_groups.len())
+    };
+
+    let kept = raw_groups
+        .iter()
+        .zip(&contained)
+        .chain(micro_raw.iter().zip(&micro_contained))
+        .filter(|(_, c)| !**c)
+        .map(|(g, _)| g);
 
     let groups = kept
-        .into_iter()
         .map(|indices| {
             let members: Vec<&Unit> = indices.iter().map(|&i| &units[i]).collect();
             let token_count = members[0].token_count;
@@ -59,6 +174,7 @@ pub fn build_exact_groups(
                 Group {
                     id: String::new(),
                     tier: Tier::ExactNormalized,
+                    // Classified at assembly (`prominence`): micro below the unit floor.
                     prominence: crate::report::Prominence::Substantial,
                     // The shared normalized structural hash (spec §2/§6.1).
                     fingerprint: crate::fingerprint::hex(members[0].fingerprint),
@@ -84,7 +200,11 @@ pub fn build_exact_groups(
             )
         })
         .collect();
-    (groups, below_floor)
+    ExactTier {
+        groups,
+        below_floor,
+        micro_exact_rejected,
+    }
 }
 
 /// Inline-assisted exact tier (spec §5.4): buckets containing at least one
@@ -235,12 +355,15 @@ pub fn member_of(unit: &Unit) -> Member {
 ///   (≥ `report.micro_near_replicas` members spanning ≥ 2 files).
 ///
 /// Every other tier is substantial. A threshold of 0 never classifies anything micro.
-pub fn prominence(g: &Group, cfg: &crate::config::ReportCfg) -> crate::report::Prominence {
+pub fn prominence(g: &Group, config: &Config) -> crate::report::Prominence {
+    let cfg = &config.report;
     let micro = match g.tier {
         Tier::ExactRegion => g.token_count < cfg.micro_region_tokens,
         Tier::NearNormalized => {
             g.token_count < cfg.micro_near_tokens && !is_replicated(g, cfg.micro_near_replicas)
         }
+        // Only the micro-exact pass (D82) builds an exact group below the unit floor.
+        Tier::ExactNormalized => g.token_count < config.min_unit_floor(),
         _ => false,
     };
     if micro {
@@ -914,7 +1037,7 @@ mod tests {
         g
     }
 
-    fn is_micro(g: &Group, cfg: &crate::config::ReportCfg) -> bool {
+    fn is_micro(g: &Group, cfg: &crate::config::Config) -> bool {
         prominence(g, cfg) == crate::report::Prominence::Micro
     }
 
@@ -923,7 +1046,7 @@ mod tests {
         // reprise:g127 shape — 2 members, one file, 47 tokens: the labels call it
         // strong, but no computable signal separates it from the 122 marginal small
         // pairs; it is DEMOTED (still reported), not dropped.
-        let cfg = crate::config::ReportCfg::default();
+        let cfg = crate::config::Config::default();
         let g = sized(
             Tier::NearNormalized,
             47,
@@ -943,7 +1066,7 @@ mod tests {
         // reprise:g77 shape — 3 members across 2 files, 32 tokens (the duplicated
         // `Shapes` shim) — and ctxloom:g27 (5 files, 46 tokens): a pattern copied 3+
         // times is a missing helper whatever its size.
-        let cfg = crate::config::ReportCfg::default();
+        let cfg = crate::config::Config::default();
         let g77 = sized(
             Tier::NearNormalized,
             32,
@@ -972,7 +1095,7 @@ mod tests {
     fn micro_near_replicas_confined_to_one_file_stay_micro() {
         // ctxloom:g9 shape — 13 three-line forwarders in ONE file (value-rank #3,
         // labelled marginal): member count alone is not replication.
-        let cfg = crate::config::ReportCfg::default();
+        let cfg = crate::config::Config::default();
         let ms: Vec<(&str, &str, (u32, u32))> = (0..13)
             .map(|i| ("library.rs", "fwd", (i * 10 + 1, i * 10 + 9)))
             .collect();
@@ -981,15 +1104,15 @@ mod tests {
 
     #[test]
     fn prominence_lines_are_per_tier_and_zero_disables() {
-        let cfg = crate::config::ReportCfg::default();
+        let cfg = crate::config::Config::default();
         let pair = [("a.rs", "f", (1, 9)), ("b.rs", "g", (1, 9))];
         // At the line: substantial, for both micro tiers.
         assert!(!is_micro(
-            &sized(Tier::NearNormalized, cfg.micro_near_tokens, &pair),
+            &sized(Tier::NearNormalized, cfg.report.micro_near_tokens, &pair),
             &cfg
         ));
         assert!(!is_micro(
-            &sized(Tier::ExactRegion, cfg.micro_region_tokens, &pair),
+            &sized(Tier::ExactRegion, cfg.report.micro_region_tokens, &pair),
             &cfg
         ));
         // Below it: a region is micro whatever its replication.
@@ -999,16 +1122,21 @@ mod tests {
             ("c.rs", "h", (1, 9)),
         ];
         assert!(is_micro(&sized(Tier::ExactRegion, 30, &three), &cfg));
-        // Small exact-normalized groups are 40/77 strong in the labels, and inline-assisted
-        // is scored on source-present tokens (D72) — neither is ever micro.
-        assert!(!is_micro(&sized(Tier::ExactNormalized, 30, &pair), &cfg));
+        // Small exact-normalized groups at or above the unit floor are 40/77 strong in the
+        // labels: substantial. Below the floor only the micro-exact pass builds them, and they
+        // are micro (D82). Inline-assisted is scored on source-present tokens (D72) — never
+        // micro.
+        let floor = cfg.min_unit_floor();
+        assert!(!is_micro(&sized(Tier::ExactNormalized, floor, &pair), &cfg));
+        assert!(is_micro(
+            &sized(Tier::ExactNormalized, floor - 1, &pair),
+            &cfg
+        ));
         assert!(!is_micro(&sized(Tier::InlineAssisted, 30, &pair), &cfg));
         // 0 disables.
-        let off = crate::config::ReportCfg {
-            micro_near_tokens: 0,
-            micro_region_tokens: 0,
-            ..Default::default()
-        };
+        let mut off = crate::config::Config::default();
+        off.report.micro_near_tokens = 0;
+        off.report.micro_region_tokens = 0;
         assert!(!is_micro(&sized(Tier::NearNormalized, 10, &pair), &off));
         assert!(!is_micro(&sized(Tier::ExactRegion, 10, &pair), &off));
     }

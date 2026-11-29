@@ -3,7 +3,8 @@
 //!
 //! Four of the five production `.tree` consumers are pure single-tree functions
 //! (exact-tier `boilerplate_mass`, near-tier `RepData` substrate, the sequence-tier
-//! token stream, the api-profile call multiset). Computing all four in one pass at
+//! token stream, the api-profile call multiset; plus the exact tier's micro-exact admission
+//! features). Computing all of them in one pass at
 //! unit-creation time — extraction for plain units, the `finish_variant` tail for
 //! inline variants — lets every downstream tier read these digests instead of the
 //! tree, so trees can spill over the memory gate (near-tier verify, the one true
@@ -13,7 +14,8 @@
 //! equals the value of the EXISTING per-field function applied to the unit's tree —
 //! `ir::substance::boilerplate_mass`, `matchtree::rep_substrate` (the lifted
 //! `build_reps` substrate: `fingerprint::subtree_inventory` + pre-order depths),
-//! `stream::unit_stream` (the sequence serializer), `api::call_elems`. This module
+//! `stream::unit_stream` (the sequence serializer), `api::call_elems`,
+//! `group::exact_features`. This module
 //! composes those functions; it reimplements nothing.
 
 use crate::config::Config;
@@ -39,6 +41,9 @@ pub struct UnitDigest {
     /// api-profile call multiset (`api::call_elems`): (callee, control context) →
     /// count. `None` for variants — the api tier filters to `variant.is_none()`.
     pub api_elems: Option<BTreeMap<crate::api::Elem, u32>>,
+    /// Micro-exact admission features (`group::exact_features`). `None` for variants —
+    /// the exact tier buckets plain units only.
+    pub exact_features: Option<crate::group::ExactFeatures>,
 }
 
 /// One unit's sequence stream: (content hash, byte span) per node, pre-order
@@ -89,5 +94,6 @@ pub fn compute(
             SeqSlot::Absent
         },
         api_elems: plain.then(|| crate::api::call_elems(tree, lang, cfg, li)),
+        exact_features: plain.then(|| crate::group::exact_features(tree)),
     }
 }

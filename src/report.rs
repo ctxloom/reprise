@@ -125,8 +125,9 @@ pub enum Prominence {
     #[default]
     Substantial,
     /// Reported, but too small to weigh: an `exact-region` below `report.micro_region_tokens`,
-    /// an unreplicated `near-normalized` group below `report.micro_near_tokens`, or a
-    /// literal-table `internal-repeat` under `report.literal_table_repeats = "micro"`.
+    /// an unreplicated `near-normalized` group below `report.micro_near_tokens`, an
+    /// `exact-normalized` group below the unit floor (micro-exact, D82), or a literal-table
+    /// `internal-repeat` under `report.literal_table_repeats = "micro"`.
     Micro,
 }
 
@@ -174,6 +175,9 @@ pub struct Stats {
     pub files_unreadable: usize,
     pub units_indexed: usize,
     pub units_below_floor: u32,
+    /// Below-floor exact buckets the micro-exact admission gate rejected (D82); the admitted
+    /// ones are `exact-normalized` in `micro_by_tier`.
+    pub micro_exact_rejected: u32,
     pub parse_degraded_units: usize,
     /// Indexed units by role (spec §5.1).
     pub unit_roles: crate::testrole::RoleCounts,

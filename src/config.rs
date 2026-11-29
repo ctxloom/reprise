@@ -487,6 +487,19 @@ pub struct Thresholds {
     /// `0` disables. D73: 15 drops 18 of the 21 labelled findings (all incidental) and keeps
     /// the tier's reference true positives (18 tokens per rep).
     pub repeat_min_template_tokens: u32,
+    /// Micro-exact (D82): exact duplicates of units BELOW the unit floor are reported as
+    /// `exact-normalized` groups at `prominence: micro` when the shared unit has at least
+    /// this many tokens and passes the admission gate (`micro_exact_min_kinds`, and either
+    /// cross-file with ≥ 2 external names or at most `micro_exact_max_literal_buckets`
+    /// bucketed literals). `0` disables the pass.
+    pub micro_exact_min_tokens: u32,
+    /// Micro-exact admission: minimum distinct node kinds in the shared unit (a native
+    /// node's tag counts as its own kind). Below it the unit is a one-idiom stub.
+    pub micro_exact_min_kinds: u32,
+    /// Micro-exact admission for a same-file or name-poor group: at most this many bucketed
+    /// literals. Literal bucketing is what makes most small exact duplicates false (stubs and
+    /// fakes differing only in their strings).
+    pub micro_exact_max_literal_buckets: u32,
 }
 
 impl Default for Thresholds {
@@ -507,6 +520,9 @@ impl Default for Thresholds {
             max_holes: 5,
             fold_min_repeats: 3,
             repeat_min_template_tokens: 15,
+            micro_exact_min_tokens: 15,
+            micro_exact_min_kinds: 8,
+            micro_exact_max_literal_buckets: 0,
         }
     }
 }
