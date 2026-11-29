@@ -717,7 +717,8 @@ fn run_hole(gap_a: &[&NormNode], gap_b: &[&NormNode], ctx: &mut Ctx) -> NormNode
 // ---------- template rendering (pseudo-source, spec §6) ----------
 
 /// Compact pseudo-source rendering of a template. Not a pretty-printer:
-/// structure + labels + ⟨hole⟩ markers, readable enough to judge a finding. `li`
+/// structure + labels + ⟨hole⟩ markers, readable enough to judge a finding. Every
+/// compared position renders: a labelled node with children prints as `label(c1, c2)`. `li`
 /// resolves `Label::External`/`LitKept` ids (test/report rendering only — never
 /// on a matching comparison path).
 pub fn render_template(node: &NormNode, li: &LabelInterner) -> String {
@@ -764,6 +765,19 @@ fn render(node: &NormNode, indent: usize, out: &mut String, li: &LabelInterner) 
             Label::Raw(s) | Label::RawLit(s) => s.to_string(),
         };
         out.push_str(&text);
+        // A labelled node with a subtree (a `NativeStmt[macro_invocation]`, a typed pattern)
+        // is compared through its children too: render them, so every compared position —
+        // holes included — is visible. `label(child, child)`.
+        if !node.children.is_empty() {
+            out.push('(');
+            for (i, child) in node.children.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                render(child, indent, out, li);
+            }
+            out.push(')');
+        }
         return;
     }
     if node.children.is_empty() {

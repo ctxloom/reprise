@@ -2278,9 +2278,9 @@ text would undo literal normalization for macros alone.
 **Decision.** No frontend change and no version bump for macros. `tests/macro_identity.rs` pins the
 behaviour (different macros and different non-literal arguments make holes; identical invocations
 and literal-only differences align hole-free). C preprocessor macros used as calls parse as
-`call_expression` and lower as ordinary calls; Go and Python have no macros. Open: the template
-renderer hiding `NativeStmt` subtrees misleads reviewers about what matched — a display change for
-a separate decision.
+`call_expression` and lower as ordinary calls; Go and Python have no macros. The template
+renderer shows `NativeStmt` subtrees (D76), so a macro's name and arguments are visible in a
+finding's template.
 
 ## D75 — one `Prominence` classification; unreplicated small near groups are micro (2026-11-28)
 
@@ -2319,3 +2319,19 @@ near-only demotion. bench-mutations unchanged in every class (demotion keeps gro
 **Limits.** The constants come from two Rust corpora; Go, Python and C unit sizes differ and are
 unmeasured. `inline-assisted` is never micro: it is scored on source-present tokens (D72), and
 extending the line to it needs its own measurement.
+
+## D76 — The template shows every compared position (2026-11-28)
+
+**The defect.** `au::render_template` printed a labelled node by its label and returned, so a
+labelled node with a subtree — `NativeStmt[macro_invocation]`, `match_pattern`, `struct_pattern`,
+`scoped_identifier`, `generic_function` — rendered as its tag, and every hole inside it vanished
+from the template. It misled two reviewers into concluding that macros lose their arguments (D74).
+On ctxloom (328f9f3), 441 of 535 templated groups had at least one hole that the template did
+not render.
+
+**Decision.** A labelled node with children renders as `label(child, child)`, recursively, so every
+compared position, holes included, appears: `macro_invocation(format, token_tree(STR, v0, ⟨h1⟩))`.
+A leaf still renders as its label alone. Presentation only. The group fingerprint is the merkle
+hash of the template tree, never of this string. A full ctxloom scan before and after differs in
+527 `template` strings and nothing else (members, tiers, fingerprints, values, stats).
+`tests/template_render.rs` pins it.

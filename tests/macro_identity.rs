@@ -1,8 +1,8 @@
 //! Rust macro invocations keep their identity in the IR (D74): the macro's name and the
 //! token tree's leaves are lowered, unexpanded (D44), so two different macros — or one macro
 //! with different non-literal arguments — anti-unify with holes, and identical invocations
-//! align hole-free. Pinned because the rendered template prints a `NativeStmt` by its tag
-//! alone (`macro_invocation`), which reads as if the content were erased; it is not.
+//! align hole-free. The rendered template shows the macro's subtree (D76,
+//! `tests/template_render.rs`).
 
 use reprise::au::anti_unify;
 use reprise::config::Config;
