@@ -89,3 +89,128 @@ fn assert_sound_and_stable(
         assert!(o.factorable, "iter {iter}: factorable flipped");
     }
 }
+
+// ---------- Local↔Local holes are zero-cost only when CONSISTENT (D14) ----------
+//
+// The three swap tests below are IGNORED pending a design ruling. The local fix (count a
+// Local↔Local hole when either local is also aligned with itself elsewhere in the template)
+// makes them pass and keeps `just bench-mutations` unchanged, but it moves 5 labelled STRONG
+// ctxloom groups (one dropped, four rescored or re-tiered). Two existing behaviours make D14's
+// blanket exemption load-bearing: locals are numbered by NAME, so a shadowed rebinding
+// (`let text = …; let text = text.join(…)` vs `let block = …; let text = block.join(…)`) maps one
+// local to two; and every local leaf is equally similar under masking, so a parameter list of
+// different length aligns its locals arbitrarily. A swap hole cannot be told from those two
+// without binding-based numbering or local-aware alignment.
+//
+// D14 exempts "consistent Local↔Local leaf pairs" — alpha-renaming — from divergence and the hole
+// budget. A swap of two locals' roles (`total < count` vs `count < total`, which is also what A1
+// orientation makes of `total > count`) is NOT a renaming: the same locals align as themselves
+// everywhere else in the unit. Opposite comparisons must cost a counted hole.
+
+/// AU of the single units of `a` and `b` under the default config: `(divergence, counted holes)`.
+fn au_cost(lang: Lang, a: &str, b: &str) -> (f64, usize) {
+    let cfg = Config::default();
+    let li = reprise::intern::LabelInterner::new();
+    let ua = reprise::unit::units_from_source_with_interner(a, lang, &cfg, &li).remove(0);
+    let ub = reprise::unit::units_from_source_with_interner(b, lang, &cfg, &li).remove(0);
+    let ir = reprise::frontend::has_ir_frontend(lang);
+    let profile = (!ir).then(|| lang.profile());
+    let o = reprise::au::anti_unify(
+        ua.tree.expect_resident(),
+        ub.tree.expect_resident(),
+        profile,
+        ir,
+        &li,
+    );
+    (o.divergence, o.holes.len())
+}
+
+fn py_cmp(cmp: &str) -> String {
+    format!(
+        "def check(records, count):\n    total = 0\n    for r in records:\n        total += r.size\n    ok = {cmp}\n    log(total, count)\n    return ok\n"
+    )
+}
+
+fn rs_unit(stmt: &str) -> String {
+    format!(
+        "fn check(records: &[Rec], count: usize) -> bool {{\n    let mut total = 0;\n    let record = records[0];\n    for r in records {{\n        total += r.size;\n    }}\n    {stmt}\n    log(total, count, record);\n    ok\n}}\n"
+    )
+}
+
+fn assert_diverges(lang: Lang, a: &str, b: &str) {
+    let (div, holes) = au_cost(lang, a, b);
+    assert!(
+        div > 0.0 && holes >= 1,
+        "opposite code anti-unified as identical: div {div:.4}, {holes} counted holes\n--- a\n{a}--- b\n{b}"
+    );
+}
+
+#[test]
+#[ignore = "design ruling needed: a counted swap hole moves 5 labelled STRONG ctxloom groups (shadowing + arbitrary local alignment); see the section comment"]
+fn python_opposite_comparison_is_a_counted_hole() {
+    assert_diverges(
+        Lang::Python,
+        &py_cmp("total < count"),
+        &py_cmp("total > count"),
+    );
+}
+
+#[test]
+#[ignore = "design ruling needed: a counted swap hole moves 5 labelled STRONG ctxloom groups (shadowing + arbitrary local alignment); see the section comment"]
+fn python_swapped_comparison_operands_are_a_counted_hole() {
+    // No `>` anywhere: the swap alone, without A1 orientation, is the trigger.
+    assert_diverges(
+        Lang::Python,
+        &py_cmp("total < count"),
+        &py_cmp("count < total"),
+    );
+}
+
+#[test]
+#[ignore = "design ruling needed: a counted swap hole moves 5 labelled STRONG ctxloom groups (shadowing + arbitrary local alignment); see the section comment"]
+fn rust_opposite_comparison_is_a_counted_hole() {
+    assert_diverges(
+        Lang::Rust,
+        &rs_unit("let ok = total < count;"),
+        &rs_unit("let ok = total > count;"),
+    );
+}
+
+/// IGNORED — not a local defect but a standing design choice that needs a ruling: the Rust
+/// frontend drops `mut` everywhere by design (`mutable_specifier` → `Drop`, "carries no
+/// similarity signal"; `lower_reference` "the `mut` specifier is ignored"), so `&x` and
+/// `&mut x` lower to the same `Unop{&, x}` and the trees are identical before AU runs. Two
+/// otherwise-identical bodies that both compile behave alike up to trait dispatch on `&T` vs
+/// `&mut T` (the `get`/`get_mut` duplication is the usual case). Un-ignore once that is decided.
+#[test]
+#[ignore = "design ruling needed: Rust lowering drops `mut` by design (rust.rs MAP/lower_reference)"]
+fn rust_shared_vs_mutable_borrow_is_a_counted_hole() {
+    assert_diverges(
+        Lang::Rust,
+        &rs_unit("let ok = &record;"),
+        &rs_unit("let ok = &mut record;"),
+    );
+}
+
+/// The plan's own invariant, at the AU level: the SAME comparison spelled two ways is identical.
+#[test]
+fn python_same_comparison_two_spellings_stays_zero_cost() {
+    assert_eq!(
+        au_cost(
+            Lang::Python,
+            &py_cmp("total > count"),
+            &py_cmp("count < total")
+        ),
+        (0.0, 0)
+    );
+}
+
+/// D14's purpose survives: a positional-index cascade (one extra local declared up front shifts
+/// every later local's index) is a CONSISTENT renaming and costs only the inserted statement.
+#[test]
+fn python_positional_cascade_renames_stay_zero_cost() {
+    let a = py_cmp("total < count");
+    let b = a.replace("    total = 0\n", "    seen = 0\n    total = 0\n");
+    let (_, holes) = au_cost(Lang::Python, &a, &b);
+    assert_eq!(holes, 1, "only the inserted `seen = 0` may cost a hole");
+}
