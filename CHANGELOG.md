@@ -128,6 +128,9 @@ The initial implementation, built in four phases against the Rev 9 spec
   old flat layout (`stats.cache_evicted_entries`, `stats.cache_evicted_bytes`).
   `check`'s base-state snapshots are bounded by the new `[cache] base_state_entries`
   (8, least recently used evicted).
+- **The cache is keyed on the sources reprise was built from (D91).** A build-time hash of
+  `src/` and the tree-sitter versions in `Cargo.lock` replaces the hand-bumped
+  `EXTRACTION_VERSION`, so two builds from different sources never read each other's entries.
 
 ### Structural metrics — the `metrics` command
 - New report-only `reprise metrics <path>` with `--format terminal|json`, `--top N`,
