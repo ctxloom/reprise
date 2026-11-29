@@ -84,6 +84,10 @@ The initial implementation, built in four phases against the Rev 9 spec
   `stats.unit_roles { production, test_support, test_body }` replaces `stats.test_units`.
 
 ### Config
+- **Unknown keys are an error (D89).** Every table, and the top level, rejects a key
+  reprise does not have: `scan`, `check` and `metrics` exit 2 naming the key and the
+  `reprise.toml` path. A typo or a removed key (`candidate_sim`, `[cache] enabled`,
+  `[normalize] normalizer`) no longer runs silently with defaults.
 - **Modes are enums (D79).** `[tests] mode` (`normal`/`separate`/`exclude`),
   `[report] sarif_fingerprint` (`structural`/`line`), `[memory] force_gate`
   (`auto`/`always`/`never`) and `[retrieval] retriever` (`landmark`) reject an unknown value
@@ -91,8 +95,8 @@ The initial implementation, built in four phases against the Rev 9 spec
   replaces `[cache] enabled`.
 - **`[thresholds] candidate_sim` is deleted.** Nothing read it once reprise-mcp's
   `find_similar` began using production's size gate and acceptance rule
-  (`matchtree::size_gate_passes`, `matchtree::is_accepted`). An old `reprise.toml` that sets
-  it still loads; unknown keys are ignored.
+  (`matchtree::size_gate_passes`, `matchtree::is_accepted`). A `reprise.toml` that sets it
+  is rejected as an unknown key.
 
 ### Mutation testing
 - **`just mutants GLOB` runs cherenkov (D85).** Mutants are applied under GDB, with no

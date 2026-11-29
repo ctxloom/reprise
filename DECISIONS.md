@@ -2818,3 +2818,27 @@ rescore. Marginal and incidental: near g281 (marginal, fix) and g959 (marginal, 
 (incidental, fp) drop; near g500 (marginal) re-tiers near → exact-region micro; reprise g25, g27,
 g210 and near g334 rescore. `just bench-mutations` unchanged; the positional-cascade and
 two-spellings guards stay green.
+
+## D89 — `reprise.toml` rejects unknown keys (2026-11-29)
+
+**Problem.** Every config table was `#[serde(default)]` without `deny_unknown_fields`, so a key
+reprise does not have was silently ignored: a typo (`max_divergnce`, `min_unit_token`) or a
+removed key (`[thresholds] candidate_sim`, `[cache] enabled`, `[normalize] normalizer`) left
+the setting at its default, and the scan ran on settings the user did not choose. D79 made
+unknown *values* errors; unknown *keys* were the remaining silent path (D79 noted it).
+
+**Decision.** `Config` and all twelve section structs are `#[serde(default,
+deny_unknown_fields)]`. An unknown key, or an unknown top-level table, fails at parse with
+toml's "unknown field `k`, expected one of …" error; `Config::load` adds the file path as
+context. It goes out through the same path as D79's bad enum values (`main` prints the chain,
+exits 2), so `scan`, `check` and `metrics` exit 2 naming key and file. `[cache] shared_root` is
+`serde(skip)` and therefore not a key (setting it is rejected); `[baseline] pinned` stays an
+alias of `ref`. Pre-release: no compatibility shim, no table of retired keys with hints; a
+removed key is an unknown key. An older binary reading a newer config errors, which is the
+intended behavior for a local tool.
+
+**Measured.** Config sweep: the repo's only `reprise.toml` (`[scan] exclude`) and every TOML
+string a test or crate loads use real keys only, so none changed. Tests:
+`config::tests::{unknown_key_in_every_section_is_rejected_naming_it, typo_near_a_real_key_is_rejected,
+removed_keys_are_rejected, skipped_fields_are_not_keys_and_aliases_are, load_error_names_file_and_key}`
+and `tests/config_cli.rs` (exit 2 from all three subcommands).

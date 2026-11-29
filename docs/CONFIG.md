@@ -2,8 +2,11 @@
 
 reprise runs with **zero configuration** — every key below has a default and the
 tool works with no `reprise.toml` present. A `reprise.toml` at the scan root
-(the `<path>` you pass to `scan`/`check`) overrides individual keys; unknown keys
-are ignored, missing keys fall back to the default.
+(the `<path>` you pass to `scan`/`check`) overrides individual keys; missing keys fall back to the default.
+**An unknown key is an error**, in every table and at the top level (D89): `scan`,
+`check` and `metrics` exit 2 with a message naming the key and the file, so a typo
+(`max_divergnce`) or a key reprise does not have never runs with defaults you did not
+choose.
 
 This document walks the **actual implemented config surface** (`src/config.rs`),
 which has drifted from the spec's `docs/PLAN.md` §9 in the ways called out below.

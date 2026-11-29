@@ -1,11 +1,12 @@
 //! `reprise.toml` configuration (spec §9). Every key has a default; the tool
 //! must run with zero config.
 
+use anyhow::Context;
 use serde::Deserialize;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub scan: ScanCfg,
     pub thresholds: Thresholds,
@@ -28,7 +29,7 @@ pub struct Config {
 /// a metrics knob into it would silently invalidate every cached file the first
 /// time somebody tuned a report threshold.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MetricsCfg {
     /// Commits touching more than this many files are dropped from the
     /// co-change matrix and counted as bulk-refactor noise. A 200-file rename
@@ -57,7 +58,7 @@ impl Default for MetricsCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MemoryCfg {
     /// Fraction of detected system RAM to budget for the scan (Gate 2,
     /// `src/memory.rs`). The default path on machines without a pinned budget.
@@ -136,7 +137,7 @@ impl ForceGate {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct BaselineCfg {
     /// Pinned git ref (hash/tag/branch) used as `check`'s default base when
     /// `--base` is omitted — the persistent baseline IS a git ref; base state
@@ -159,7 +160,7 @@ impl Default for BaselineCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CacheCfg {
     /// Which cache the scan uses (spec §4, D8/D19). `per-file`: the version-keyed per-file
     /// extraction cache under `.reprise/cache/`, plus `check`'s base-state snapshots. `off`:
@@ -205,7 +206,7 @@ impl CacheCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct InlineCfg {
     /// Best-effort inliner (spec §5.4, §9 `[inline]`).
     pub enabled: bool,
@@ -264,7 +265,7 @@ impl Default for InlineCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ApiProfileCfg {
     /// api-profile tier (spec §5.7, §9 `[api_profile]`): suspicion-only.
     pub enabled: bool,
@@ -289,7 +290,7 @@ impl Default for ApiProfileCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TestsCfg {
     /// Test-code policy (spec §5.1) for test-only findings (`testrole::is_test_finding`).
     pub mode: TestsMode,
@@ -317,7 +318,7 @@ impl Default for TestsCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RetrievalCfg {
     /// Which candidate-generation retriever runs. It is the SOLE source of near-tier
     /// candidates — retrieval is one candidate set, never a union of layers.
@@ -408,7 +409,7 @@ impl Default for RetrievalCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ScanCfg {
     /// Globs excluded from scanning, additive to .gitignore.
     pub exclude: Vec<String>,
@@ -439,7 +440,7 @@ impl Default for ScanCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Thresholds {
     /// Post-normalization unit size floor — the single most important
     /// precision knob (spec §5.1), for every language. 33 is the floor calibrated on the
@@ -518,7 +519,7 @@ pub enum RetrieverKind {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NormalizeCfg {
     /// Literals whose identity is structural (spec §5.2.5). String literals are
     /// compared by their inner content, numeric literals by their text.
@@ -534,7 +535,7 @@ impl Default for NormalizeCfg {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ReportCfg {
     pub top: usize,
     /// `exact-region` findings below this token count are `Prominence::Micro` (D75):
@@ -605,8 +606,12 @@ impl Config {
     pub fn load(root: &Path) -> anyhow::Result<Config> {
         let path = root.join("reprise.toml");
         if path.is_file() {
-            let text = std::fs::read_to_string(&path)?;
-            let config: Config = toml::from_str(&text)?;
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            // Every table is `deny_unknown_fields`: a misspelled or removed key is an error
+            // naming the key, never a silent default. Bad enum values fail on the same path.
+            let config: Config =
+                toml::from_str(&text).with_context(|| format!("loading {}", path.display()))?;
             config.validate()?;
             Ok(config)
         } else {
@@ -695,13 +700,95 @@ mod tests {
         );
     }
 
-    /// A key reprise does not have is ignored at load: a `reprise.toml` that still sets a
-    /// deleted key (`[thresholds] candidate_sim`) loads, and its other keys still apply.
+    /// Every table rejects a key reprise does not have, naming it: an unknown key in any
+    /// section is an error, never a silent default. One case per section, so a section that
+    /// loses `deny_unknown_fields` fails here.
     #[test]
-    fn unknown_keys_are_ignored_at_load() {
-        let cfg: Config =
-            toml::from_str("[thresholds]\ncandidate_sim = 0.70\nmax_holes = 7\n").unwrap();
-        assert_eq!(cfg.thresholds.max_holes, 7);
+    fn unknown_key_in_every_section_is_rejected_naming_it() {
+        for section in [
+            "", // top level
+            "[scan]\n",
+            "[thresholds]\n",
+            "[normalize]\n",
+            "[report]\n",
+            "[tests]\n",
+            "[retrieval]\n",
+            "[inline]\n",
+            "[api_profile]\n",
+            "[baseline]\n",
+            "[cache]\n",
+            "[memory]\n",
+            "[metrics]\n",
+        ] {
+            let toml = format!("{section}no_such_key = 1\n");
+            let err = toml::from_str::<Config>(&toml).unwrap_err().to_string();
+            assert!(
+                err.contains("unknown field") && err.contains("no_such_key"),
+                "{section:?}: error names the unknown key: {err}"
+            );
+        }
+        // An unknown top-level TABLE is an unknown key of `Config`.
+        let err = toml::from_str::<Config>("[thresholdz]\nmax_holes = 7\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("thresholdz"), "names the unknown table: {err}");
+    }
+
+    /// A typo one letter from a real key is rejected, not read as "unset, use the default".
+    #[test]
+    fn typo_near_a_real_key_is_rejected() {
+        for (toml, bad) in [
+            ("[thresholds]\nmax_divergnce = 0.2\n", "max_divergnce"),
+            ("[thresholds]\nmin_unit_token = 40\n", "min_unit_token"),
+            ("[report]\nfail-on = \"none\"\n", "fail-on"),
+        ] {
+            let err = toml::from_str::<Config>(toml).unwrap_err().to_string();
+            assert!(err.contains(bad), "error names {bad}: {err}");
+        }
+    }
+
+    /// Keys reprise no longer has are rejected like any other unknown key; no shim.
+    #[test]
+    fn removed_keys_are_rejected() {
+        for (toml, bad) in [
+            ("[thresholds]\ncandidate_sim = 0.70\n", "candidate_sim"),
+            ("[cache]\nenabled = false\n", "enabled"),
+            ("[normalize]\nnormalizer = \"ir\"\n", "normalizer"),
+        ] {
+            let err = toml::from_str::<Config>(toml).unwrap_err().to_string();
+            assert!(
+                err.contains("unknown field") && err.contains(bad),
+                "error names the removed key {bad}: {err}"
+            );
+        }
+    }
+
+    /// `[cache] shared_root` is `serde(skip)`: internal, set by `check`, never a config key.
+    /// `[baseline] pinned` is a serde alias of `ref`, so both spellings load.
+    #[test]
+    fn skipped_fields_are_not_keys_and_aliases_are() {
+        let err = toml::from_str::<Config>("[cache]\nshared_root = \"/x\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("shared_root"), "{err}");
+        for k in ["ref", "pinned"] {
+            let cfg: Config = toml::from_str(&format!("[baseline]\n{k} = \"v1\"\n")).unwrap();
+            assert_eq!(cfg.baseline.pinned.as_deref(), Some("v1"));
+        }
+    }
+
+    /// `Config::load` names the file it rejected along with the key.
+    #[test]
+    fn load_error_names_file_and_key() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("reprise.toml"),
+            "[thresholds]\nmax_divergnce = 0.2\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
+        assert!(err.contains("reprise.toml"), "names the file: {err}");
+        assert!(err.contains("max_divergnce"), "names the key: {err}");
     }
 
     /// Every enumerated key rejects an unknown value at DESERIALIZE (load) time, naming the
