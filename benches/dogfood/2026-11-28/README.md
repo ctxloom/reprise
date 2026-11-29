@@ -53,8 +53,9 @@ group except micro exact-regions under 60 tokens.
 
 Three Opus reviewers, one per slice, read each group's member source and labelled it independently.
 `strength` answers whether a reviewer would want the finding flagged at all; `verdict` answers what
-to do about it. No human verdicts are included. Treat the labels as one careful reviewer's
-judgement, not ground truth: a human calibration pass over a sample is the next step.
+to do about it. The project owner spot-checked a sample against the source and agreed with the
+reviewer in every case checked. The number checked was not recorded and no per-group human verdicts
+are stored, so this is endorsement, not a measured agreement rate.
 
 ## Result
 
