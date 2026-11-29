@@ -123,13 +123,21 @@ install-static: build-static
 #
 # cherenkov builds the test binaries once and applies each mutant under gdb,
 # so it writes no source file: it runs in this checkout, and uncommitted tests
-# count. .cargo/mutants.toml scopes it (the library's unit tests; no fixtures).
-# Extra ARGS go to `cherenkov run` (`--test NAME`, `--in-diff FILE`, `--format json`).
+# count. .cargo/mutants.toml scopes it (every test of the workspace, tests/
+# included; no fixtures). A mutant of path-building code can make a test write
+# into the checkout: cherenkov names every path a run wrote, so check
+# `git status` after a run. Extra ARGS go to `cherenkov run` (`--test NAME`,
+# `--in-diff FILE`, `--format json`).
+#
+# MUTANTS_JOBS (default 2) bounds the workers; four overran a 16 GB cap on a
+# whole-crate run. A one-module run peaks near 15 GB even at 2 (D85).
 #
 # Verdicts go to .cherenkov/verdicts/<glob>.jsonl, one file per glob, committed:
 # one sorted line per mutant with no time or run id, so a test change that
 # kills or loses a mutant shows as that line in the diff. The run store
-# (.cherenkov/store/) is cherenkov's own, git-ignored, and resumes a killed run.
+# (.cherenkov/store/runs.sqlite) is cherenkov's own and git-ignored: a killed
+# run is carried on by the next `just mutants` of the same GLOB, which does not
+# rerun the mutants already decided.
 #
 # Mutation-test reprise's tests (cherenkov) on the files GLOB matches: `just mutants src/metrics/graph.rs`
 mutants glob *args:
@@ -137,7 +145,9 @@ mutants glob *args:
     set -euo pipefail
     slug="{{ replace(replace(replace(glob, "/", "-"), "*", "_"), "{", "_") }}"
     mkdir -p .cherenkov/verdicts
-    cherenkov run . -f "{{ glob }}" --verdicts ".cherenkov/verdicts/${slug}.jsonl" {{ args }}
+    cherenkov run . -f "{{ glob }}" --jobs "${MUTANTS_JOBS:-2}" \
+        --store .cherenkov/store/runs.sqlite \
+        --verdicts ".cherenkov/verdicts/${slug}.jsonl" {{ args }}
 
 # S0.2/S0.3 measurement harness (gates WP6). Needs a FULL-HISTORY clone
 # outside the repo (the corpus submodules are shallow by design). Reports

@@ -1,10 +1,11 @@
 # Mutation testing configuration, read by cherenkov (`just mutants`). The
 # file name and keys are cargo-mutants' (cherenkov reads the same file).
 
-# reprise's mutants are judged by the library's unit tests: the sibling
-# `*.test.rs` modules and inline `#[cfg(test)]` modules. The integration
-# tests in tests/ are left out of the build.
-additional_cargo_args = ["--lib"]
+# reprise's mutants are judged by every test of the workspace: the library's
+# unit tests (inline `#[cfg(test)]` modules and the sibling `*.test.rs` files),
+# the integration tests in tests/, and the crates/ packages' tests. Much of the
+# frontend, IR and cache coverage is in tests/ alone.
+test_workspace = true
 
 # Python and Go sources in the repository are clone-detection fixtures and
 # helper scripts, not reprise's code; target/ holds build-script sources

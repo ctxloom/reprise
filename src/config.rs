@@ -453,10 +453,6 @@ pub struct Thresholds {
     /// (`matchtree::bag_set`) consumed by the retrieval bake-off's comparison retrievers
     /// (`examples/bakeoff.rs`), not part of `UnitDigest`.
     pub bag_min_subtree_tokens: u32,
-    /// **Dead-but-accepted: read by nothing.** Not a retrieval threshold (the bag-Jaccard
-    /// layer it thresholded is gone, D48), and not a size gate: `reprise-mcp`'s pre-AU
-    /// prefilter is production's `matchtree::size_gate_passes`, driven by `max_divergence`.
-    pub candidate_sim: f64,
     pub hole_hash_min_cover: f64,
     /// Near-tier offset-histogram vote floor, for every language: 4, calibrated on the compact
     /// IR trees (`5 × 0.815`; wild w6 lands at exactly 4 shared aligned subtrees). A near-tier
@@ -496,7 +492,6 @@ impl Default for Thresholds {
             min_unit_tokens: 33,
             min_seq_tokens: 30,
             bag_min_subtree_tokens: 6,
-            candidate_sim: 0.70,
             hole_hash_min_cover: 0.5,
             histogram_min_votes: 4,
             // Spec §9 guessed 0.15; set empirically per §7.4(c) — see
@@ -698,6 +693,15 @@ mod tests {
                 "h-tree".to_string(),
             ]
         );
+    }
+
+    /// A key reprise does not have is ignored at load: a `reprise.toml` that still sets a
+    /// deleted key (`[thresholds] candidate_sim`) loads, and its other keys still apply.
+    #[test]
+    fn unknown_keys_are_ignored_at_load() {
+        let cfg: Config =
+            toml::from_str("[thresholds]\ncandidate_sim = 0.70\nmax_holes = 7\n").unwrap();
+        assert_eq!(cfg.thresholds.max_holes, 7);
     }
 
     /// Every enumerated key rejects an unknown value at DESERIALIZE (load) time, naming the

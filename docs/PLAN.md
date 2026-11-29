@@ -204,7 +204,7 @@ Four representations per unit/window/variant. The design problem here is **hash 
 
 **Tree tier (near-miss):**
 - Bucket whole-unit exact hashes → groups directly (tier `exact-normalized`).
-- Candidate retrieval: **one candidate set, from one retriever.** Shared landmark-pair fingerprints (§5.5.4 — the rivalry winner; §5.5.3 hole-context hashes were dropped per the rivalry clause, DECISIONS.md D16), admitted on ≥ `shared_landmarks_min` shared constellation hashes and a shared-constellation coverage ≥ `retrieval.landmark_coverage_min` of the smaller unit's landmark set. That set goes to histogram verification. There is **no union**: the bag-Jaccard layer (§5.5.2) that this section originally unioned in was deleted for zero unique yield (D48), and `candidate_sim` is no longer a retrieval threshold. Because there is no second layer to re-propose a pair, the coverage gate is unconditional (measured recall-neutral).
+- Candidate retrieval: **one candidate set, from one retriever.** Shared landmark-pair fingerprints (§5.5.4 — the rivalry winner; §5.5.3 hole-context hashes were dropped per the rivalry clause, DECISIONS.md D16), admitted on ≥ `shared_landmarks_min` shared constellation hashes and a shared-constellation coverage ≥ `retrieval.landmark_coverage_min` of the smaller unit's landmark set. That set goes to histogram verification. There is **no union**: the bag-Jaccard layer (§5.5.2) that this section originally unioned in was deleted for zero unique yield (D48). Because there is no second layer to re-propose a pair, the coverage gate is unconditional (measured recall-neutral).
 - **Offset-histogram verification and localization (Shazam transfer, pre-AU):** for each candidate pair, every shared fingerprint votes `(Δposition)` — the difference of its normalized-token offsets in the two units. A genuine clone produces a dominant histogram bin (the "diagonal": many fingerprints agreeing on one alignment offset); coincidental collisions scatter. Reject candidates with no bin ≥ `histogram_min_votes` (default 5) — this is O(shared fingerprints), far cheaper than AU on a false candidate. The winning bin's fingerprint span also **localizes the matched region** (the diagonal's extent = region boundaries), which both handles partial-function clones without windows and tells AU where to align. Lineage: clone research visualized exactly these diagonals in Duploc-style dotplots; the histogram trick makes diagonal-finding a linear hash-vote instead of an O(n²) matrix scan.
 - **Verification = anti-unification** on histogram-confirmed pairs (or confirmed regions), as before:
   - At **fixed-arity nodes**: classical positional anti-unification; mismatched kinds produce a hole.
@@ -295,8 +295,6 @@ min_unit_tokens        = 40    # post-normalization size floor
 min_seq_tokens         = 30    # sequence-tier maximal-repeat floor
 bag_min_subtree_tokens = 6     # subtree-hash-set floor; NOT a retrieval threshold (§5.5.2) —
                                #   the set is a persisted digest field only
-candidate_sim          = 0.70  # read by nothing (the bag-Jaccard layer it thresholded is
-                               #   gone, D48); dead-but-accepted
 hole_hash_min_cover    = 0.5   # template/pair fingerprint retrieval threshold
 histogram_min_votes    = 5     # offset-histogram diagonal acceptance
 max_divergence         = 0.15  # AU acceptance: (|σ1|+|σ2|)/(2|T|)
