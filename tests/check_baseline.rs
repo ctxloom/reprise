@@ -586,6 +586,8 @@ fn deleting_a_near_group_member_does_not_fire_inconsistent_update() {
 /// A deletion does not launder a real one-sided edit on the fuzzy tier either:
 /// a near group of three, delete one member and edit another — the edited
 /// survivor vs its untouched sibling still fires, naming only live members.
+/// (Shared-run `exact-region` drift is span-precise and never gates, D39; only
+/// the gating findings are pinned here.)
 #[test]
 fn deleting_a_near_member_and_editing_another_still_fires_inconsistent_update() {
     let near = near_member();
@@ -610,9 +612,10 @@ fn deleting_a_near_member_and_editing_another_still_fires_inconsistent_update() 
     let iu: Vec<_> = report
         .findings
         .iter()
-        .filter(|f| f.kind == "inconsistent-update")
+        .filter(|f| f.kind == "inconsistent-update" && f.fails)
         .collect();
     assert!(!iu.is_empty(), "{:#?}", report.findings);
+    assert!(report.failed());
     for f in iu {
         let names: Vec<&str> = f
             .touched
@@ -688,7 +691,12 @@ fn deleting_an_inline_group_member_does_not_fire_inconsistent_update() {
         ("flat.rs", IA_WRITTEN_OUT),
     ];
     assert_eq!(
-        tier_joining(&scan_files(&files), "collect_answers", "collect_answers_flat").as_deref(),
+        tier_joining(
+            &scan_files(&files),
+            "collect_answers",
+            "collect_answers_flat"
+        )
+        .as_deref(),
         Some("inline-assisted"),
         "fixture must be an inline-assisted group"
     );

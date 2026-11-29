@@ -282,7 +282,18 @@ tracking also reads `main` only (test-code drift never gates, per the §5.1
 test policy). (b) **Member identity** between a baseline snapshot and current
 state: same root-relative file AND (same non-anon name OR overlapping line
 span) — names are stable across line drift, spans across renames; the
-fingerprint key is the group identity (§6.1). A fingerprint match additionally
+fingerprint key is the group identity (§6.1). For inconsistent-update mapping
+(d) a span stands in for a vanished name only where something else vouches for
+it: on the exact tiers the unit must carry the group fingerprint; near and
+inline members have no per-member fingerprint, so a NAMED member whose name is
+gone from its file is unmapped — only an anonymous member falls back to span
+overlap. (Amended 2026-11-29, disloyal-fading: unguarded, a deleted near or
+inline member mapped onto whatever unrelated unit shifted into its old lines,
+was scored touched by its own deletion, and failed CI against the untouched
+survivors — ctxloom's 85% near group. The cost is a rename-plus-edit of one
+fuzzy copy: it leaves the group here, so no inconsistent-update; while the
+current group survives, its divergence growth can still surface as `worsened`
+(c), which maps members by (b) unchanged.) A fingerprint match additionally
 requires ≥1 member match, guarding against key collisions between disjoint
 groups. (c) **Worsened** = a member with no baseline counterpart (member
 added), or divergence increased beyond `DIVERGENCE_EPS = 0.01`. (d)
