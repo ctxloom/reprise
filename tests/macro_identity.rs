@@ -75,10 +75,9 @@ fn macro_literal_arguments_bucket_like_any_literal() {
     assert_eq!(au(&t, &t.replace("alpha.", "beta.")), (0, 0.0));
 }
 
-/// The exact fingerprint of the first unit of `src` under `normalizer`.
-fn fp(src: &str, normalizer: reprise::config::Normalizer) -> u128 {
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = normalizer;
+/// The exact fingerprint of the first unit of `src`.
+fn fp(src: &str) -> u128 {
+    let cfg = Config::default();
     let li = Arc::new(LabelInterner::new());
     reprise::unit::units_from_source_with_interner(src, Lang::Rust, &cfg, &li)[0].fingerprint
 }
@@ -90,13 +89,8 @@ fn in_assert(arg: &str) -> String {
     )
 }
 
-const NORMALIZERS: [reprise::config::Normalizer; 2] = [
-    reprise::config::Normalizer::Ir,
-    reprise::config::Normalizer::Historical,
-];
-
 /// An operator inside a macro's token tree is code: `assert!(!x)` is the opposite assertion
-/// of `assert!(x)`. Every operator token reaches the fingerprint, on both normalizers.
+/// of `assert!(x)`. Every operator token reaches the fingerprint.
 #[test]
 fn macro_operators_reach_the_fingerprint() {
     let mut lost = Vec::new();
@@ -115,10 +109,8 @@ fn macro_operators_reach_the_fingerprint() {
         ("entry.parse(name)?.ok()", "entry.parse(name).ok()"),
         ("a & b == 0", "a | b == 0"),
     ] {
-        for n in NORMALIZERS {
-            if fp(&in_assert(x), n) == fp(&in_assert(y), n) {
-                lost.push(format!("{x:?} vs {y:?} under {}", n.as_str()));
-            }
+        if fp(&in_assert(x)) == fp(&in_assert(y)) {
+            lost.push(format!("{x:?} vs {y:?}"));
         }
     }
     assert!(lost.is_empty(), "operators lost:\n{}", lost.join("\n"));
@@ -142,8 +134,6 @@ fn macro_token_trees_still_converge_on_renames_and_delimiters() {
             "fn f(a: u32) { let v = vec!(a, a); }",
         ),
     ] {
-        for n in NORMALIZERS {
-            assert_eq!(fp(x, n), fp(y, n), "{x:?} vs {y:?} under {}", n.as_str());
-        }
+        assert_eq!(fp(x), fp(y), "{x:?} vs {y:?}");
     }
 }

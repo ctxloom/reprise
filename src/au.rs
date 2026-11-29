@@ -928,7 +928,7 @@ function h(a: number, b: number, c: number, d: number): number {
             let li = crate::intern::LabelInterner::new();
             let ua = crate::unit::units_from_source_with_interner(a, lang, &cfg, &li).remove(0);
             let ub = crate::unit::units_from_source_with_interner(b, lang, &cfg, &li).remove(0);
-            let ir = crate::unit::is_ir(lang, &cfg);
+            let ir = crate::unit::is_ir(lang);
             Fixture {
                 li,
                 ua,

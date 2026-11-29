@@ -5,30 +5,16 @@
 //! compiles the whole module).
 #![allow(dead_code)]
 
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use reprise::lang::Lang;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
-/// Fingerprint under the still-supported HISTORICAL normalizer. With the default flipped to IR,
-/// pinning `fp` to `historical` keeps the historical Type-1/Type-2/loop-form contracts guarded
-/// while the `fp_ir` tests cover the IR path — so both normalizers stay exercised. For a
-/// language with no IR frontend (Kotlin/TS) the IR default already falls back to historical, so
-/// this is the same fingerprint `Config::default()` would produce.
+/// Fingerprint under the default config: the canonical IR for a language with an IR frontend
+/// (Rust, Python, Go, C), the historical profile for TypeScript and Kotlin.
 pub fn fp(src: &str, lang: Lang) -> u128 {
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = Normalizer::Historical;
-    let units = reprise::units_from_source(src, lang, &cfg);
-    assert_eq!(units.len(), 1, "expected exactly one unit in:\n{src}");
-    units[0].fingerprint
-}
-
-/// Fingerprint under the IR normalizer (`[normalize] normalizer = "ir"`).
-pub fn fp_ir(src: &str, lang: Lang) -> u128 {
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = Normalizer::Ir;
-    let units = reprise::units_from_source(src, lang, &cfg);
+    let units = reprise::units_from_source(src, lang, &Config::default());
     assert_eq!(units.len(), 1, "expected exactly one unit in:\n{src}");
     units[0].fingerprint
 }
@@ -38,7 +24,7 @@ pub fn pair_tier(sources: &[(&str, &str)]) -> Option<String> {
     pair_tier_cfg(sources, &Config::default())
 }
 
-/// As [`pair_tier`] but with an explicit config (e.g. an IR-pinned normalizer).
+/// As [`pair_tier`] but with an explicit config.
 pub fn pair_tier_cfg(sources: &[(&str, &str)], cfg: &Config) -> Option<String> {
     let dir = TempDir::new().unwrap();
     for (name, src) in sources {

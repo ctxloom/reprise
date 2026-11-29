@@ -14,7 +14,7 @@
 use reprise::lang::Lang;
 
 mod common;
-use common::fp_ir;
+use common::fp;
 
 // ============================================================================================
 // Rung 1 — self-referential `@place` mutation: `x <op>= e` ≡ `x = x <op> e` ≡ `x++;`/`x--;`
@@ -71,8 +71,8 @@ fn real_seq_buf_puts_self_ref_mutations_converge_ir() {
     // their explicit `x = x <op> e` respelling — the same @place rule Go/Rust/Python's
     // `+=`/member-target invariants prove, now on a real kernel accumulator.
     assert_eq!(
-        fp_ir(SEQ_BUF_PUTS_AUG, Lang::C),
-        fp_ir(SEQ_BUF_PUTS_EXPLICIT, Lang::C),
+        fp(SEQ_BUF_PUTS_AUG, Lang::C),
+        fp(SEQ_BUF_PUTS_EXPLICIT, Lang::C),
         "lib/seq_buf.c seq_buf_puts: `len += 1` / `s->len += len - 1` must converge with \
          explicit `x = x + ...` respellings",
     );
@@ -132,14 +132,14 @@ static handle_t *ext4_get_nojournal(void)
 fn real_ext4_get_nojournal_all_three_spellings_converge_ir() {
     // The headline three-way gate, on a real kernel function: `ref_cnt++;` ≡ `ref_cnt += 1;`
     // ≡ `ref_cnt = ref_cnt + 1;`.
-    let target = fp_ir(EXT4_GET_NOJOURNAL_INC, Lang::C);
+    let target = fp(EXT4_GET_NOJOURNAL_INC, Lang::C);
     assert_eq!(
-        fp_ir(EXT4_GET_NOJOURNAL_AUGEQ, Lang::C),
+        fp(EXT4_GET_NOJOURNAL_AUGEQ, Lang::C),
         target,
         "ext4_get_nojournal: `ref_cnt++;` must converge with `ref_cnt += 1;`",
     );
     assert_eq!(
-        fp_ir(EXT4_GET_NOJOURNAL_EXPLICIT, Lang::C),
+        fp(EXT4_GET_NOJOURNAL_EXPLICIT, Lang::C),
         target,
         "ext4_get_nojournal: `ref_cnt++;` must converge with `ref_cnt = ref_cnt + 1;`",
     );
@@ -183,8 +183,8 @@ static bool uuid_is_zero(__u8 u[16])
 #[test]
 fn real_uuid_is_zero_for_converges_with_while_twin_ir() {
     assert_eq!(
-        fp_ir(UUID_IS_ZERO_FOR, Lang::C),
-        fp_ir(UUID_IS_ZERO_WHILE, Lang::C),
+        fp(UUID_IS_ZERO_FOR, Lang::C),
+        fp(UUID_IS_ZERO_WHILE, Lang::C),
         "crypto.c uuid_is_zero: the `for` loop must converge with its `while`-spelled twin",
     );
 }
@@ -199,8 +199,8 @@ fn real_increment_stays_distinct_from_decrement_ir() {
     // update_expression desugar (Family B / D-IR-14) must preserve the `+`/`-` distinction.
     let dec = EXT4_GET_NOJOURNAL_INC.replace("ref_cnt++;", "ref_cnt--;");
     assert_ne!(
-        fp_ir(EXT4_GET_NOJOURNAL_INC, Lang::C),
-        fp_ir(&dec, Lang::C),
+        fp(EXT4_GET_NOJOURNAL_INC, Lang::C),
+        fp(&dec, Lang::C),
         "ext4_get_nojournal: `ref_cnt++` must stay distinct from `ref_cnt--`",
     );
 }
@@ -215,8 +215,8 @@ fn real_self_ref_accumulate_stays_distinct_from_flat_reassign_ir() {
     // from a flat constant and must not be normalized away.
     let flat = SEQ_BUF_PUTS_AUG.replace("len += 1;", "len = 1;");
     assert_ne!(
-        fp_ir(SEQ_BUF_PUTS_AUG, Lang::C),
-        fp_ir(&flat, Lang::C),
+        fp(SEQ_BUF_PUTS_AUG, Lang::C),
+        fp(&flat, Lang::C),
         "seq_buf_puts: `len += 1` (accumulate) must stay distinct from `len = 1` (flat reassign)",
     );
 }
@@ -226,8 +226,8 @@ fn two_unrelated_real_kernel_functions_stay_distinct_ir() {
     // Sanity: two genuinely different, independently-harvested real kernel functions (crypto.c's
     // array scan vs ext4_jbd2.c's counter increment) must not accidentally collide.
     assert_ne!(
-        fp_ir(UUID_IS_ZERO_FOR, Lang::C),
-        fp_ir(EXT4_GET_NOJOURNAL_INC, Lang::C),
+        fp(UUID_IS_ZERO_FOR, Lang::C),
+        fp(EXT4_GET_NOJOURNAL_INC, Lang::C),
         "uuid_is_zero and ext4_get_nojournal are unrelated and must not collide",
     );
 }
@@ -281,8 +281,8 @@ void f(int *xs, int n) {
 }
 "#;
     assert_eq!(
-        fp_ir(for_form, Lang::C),
-        fp_ir(while_form, Lang::C),
+        fp(for_form, Lang::C),
+        fp(while_form, Lang::C),
         "a for-loop with a mid-body continue does not (yet) reach exact equality with its \
          semantically-equivalent while twin",
     );

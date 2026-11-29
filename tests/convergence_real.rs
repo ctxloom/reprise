@@ -15,7 +15,7 @@
 use reprise::lang::Lang;
 
 mod common;
-use common::fp_ir;
+use common::fp;
 
 // ============================================================================================
 // Rung 1 — self-referential `@place` mutation: `x <op>= e` ≡ `x = x <op> e`
@@ -72,8 +72,8 @@ fn real_python_self_ref_counters_converge_ir() {
     // `visible = visible + 1` / `i = i + 1` respelling — the synthetic @place invariant, on
     // real click code.
     assert_eq!(
-        fp_ir(PY_TRUNCATE_AUG, Lang::Python),
-        fp_ir(PY_TRUNCATE_EXPLICIT, Lang::Python),
+        fp(PY_TRUNCATE_AUG, Lang::Python),
+        fp(PY_TRUNCATE_EXPLICIT, Lang::Python),
         "click _truncate_visible: `+= 1` counters must converge with explicit `= x + 1`",
     );
 }
@@ -168,13 +168,13 @@ fn real_rust_self_ref_mutations_converge_ir() {
     // `-=` / `/=` (DecimalFormatter) and `+=` (find_cap_ref) must each converge with their
     // explicit self-referential respelling.
     assert_eq!(
-        fp_ir(RS_DECIMAL_AUG, Lang::Rust),
-        fp_ir(RS_DECIMAL_EXPLICIT, Lang::Rust),
+        fp(RS_DECIMAL_AUG, Lang::Rust),
+        fp(RS_DECIMAL_EXPLICIT, Lang::Rust),
         "DecimalFormatter::new: `i -= 1` / `n /= 10` must converge with explicit forms",
     );
     assert_eq!(
-        fp_ir(RS_CAPREF_AUG, Lang::Rust),
-        fp_ir(RS_CAPREF_EXPLICIT, Lang::Rust),
+        fp(RS_CAPREF_AUG, Lang::Rust),
+        fp(RS_CAPREF_EXPLICIT, Lang::Rust),
         "find_cap_ref: `i += 1` / `cap_end += 1` must converge with explicit `= x + 1`",
     );
 }
@@ -192,8 +192,8 @@ const GO_FIELD_EXPLICIT: &str = "package main\nfunc (w *responseWriter) Write(da
 #[test]
 fn real_go_self_ref_local_accumulator_converges_ir() {
     assert_eq!(
-        fp_ir(GO_ACCUM_AUG, Lang::Go),
-        fp_ir(GO_ACCUM_EXPLICIT, Lang::Go),
+        fp(GO_ACCUM_AUG, Lang::Go),
+        fp(GO_ACCUM_EXPLICIT, Lang::Go),
         "gin iterate: local `path += root.path` must converge with explicit `path = path + ...`",
     );
 }
@@ -203,8 +203,8 @@ fn real_go_self_ref_member_target_converges_ir() {
     // A member-access target (`w.size += n`) is still a self-referential mutation: `w.size`
     // appears in its own value, so both spellings must take @place and converge.
     assert_eq!(
-        fp_ir(GO_FIELD_AUG, Lang::Go),
-        fp_ir(GO_FIELD_EXPLICIT, Lang::Go),
+        fp(GO_FIELD_AUG, Lang::Go),
+        fp(GO_FIELD_EXPLICIT, Lang::Go),
         "gin responseWriter.Write: `w.size += n` must converge with `w.size = w.size + n`",
     );
 }
@@ -217,8 +217,8 @@ const GO_REASSIGN: &str = "package main\nfunc iterate(path string, root *node) s
 #[test]
 fn real_self_ref_accumulator_stays_distinct_from_plain_reassign_ir() {
     assert_ne!(
-        fp_ir(GO_ACCUM_AUG, Lang::Go),
-        fp_ir(GO_REASSIGN, Lang::Go),
+        fp(GO_ACCUM_AUG, Lang::Go),
+        fp(GO_REASSIGN, Lang::Go),
         "an accumulator `path += root.path` must not collide with a fresh re-assign `path = root.path`",
     );
 }
@@ -292,13 +292,13 @@ fn real_rust_independent_tuple_let_decomposes_to_adjacent_lets_ir() {
     // `independent_multi_assign_converges_with_two_adjacent_assigns_ir` covers. It currently does
     // not (see the module header): both assertions FAIL as of this writing.
     assert_eq!(
-        fp_ir(RS_TUPLE_PARALLEL, Lang::Rust),
-        fp_ir(RS_TUPLE_ADJACENT, Lang::Rust),
+        fp(RS_TUPLE_PARALLEL, Lang::Rust),
+        fp(RS_TUPLE_ADJACENT, Lang::Rust),
         "ripgrep `let (s, e) = (..., ...)` must equal the two adjacent `let`s",
     );
     assert_eq!(
-        fp_ir(RS_TUPLE2_PARALLEL, Lang::Rust),
-        fp_ir(RS_TUPLE2_ADJACENT, Lang::Rust),
+        fp(RS_TUPLE2_PARALLEL, Lang::Rust),
+        fp(RS_TUPLE2_ADJACENT, Lang::Rust),
         "ripgrep `let (key, glob) = (..., ...)` must equal the two adjacent `let`s",
     );
 }
@@ -318,8 +318,8 @@ fn record(m: &Match, range: &Range, matches: &mut Vec<Match>) {
 fn real_adjacent_lets_with_distinct_reads_stay_distinct_ir() {
     // `s = start; e = end` must NOT collide with the swapped-source `s = end; e = start`.
     assert_ne!(
-        fp_ir(RS_TUPLE_ADJACENT, Lang::Rust),
-        fp_ir(RS_TUPLE_UNRELATED, Lang::Rust),
+        fp(RS_TUPLE_ADJACENT, Lang::Rust),
+        fp(RS_TUPLE_UNRELATED, Lang::Rust),
         "two single `let`s reading different sources must stay distinct",
     );
 }

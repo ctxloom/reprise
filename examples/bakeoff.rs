@@ -81,17 +81,11 @@ fn build_lang_corpus<'d>(
 
 /// The fused per-unit digests (production `digest::compute`) the substrate borrows
 /// from — the bake-off feeds `build_reps` exactly what `scan()` feeds it.
-fn build_digests(units: &[Unit], cfg: &Config, li: &LabelInterner) -> Vec<UnitDigest> {
+fn build_digests(units: &[Unit], li: &LabelInterner) -> Vec<UnitDigest> {
     units
         .iter()
         .map(|u| {
-            reprise::digest::compute(
-                u.tree.expect_resident(),
-                u.lang,
-                cfg,
-                u.variant.is_none(),
-                li,
-            )
+            reprise::digest::compute(u.tree.expect_resident(), u.lang, u.variant.is_none(), li)
         })
         .collect()
 }
@@ -702,7 +696,7 @@ fn main() {
     let label_interner = corpus.label_interner;
     let units: Vec<Unit> = corpus.units;
     let n_units = units.len();
-    let digests = build_digests(&units, &cfg, &label_interner);
+    let digests = build_digests(&units, &label_interner);
     let bag_sets = build_bag_sets(&units, &cfg, &label_interner);
     let run = run_corpus(&units, &digests, &bag_sets, &cfg, &label_interner);
     let (accept, weak) = verify_union(&units, &run, &cfg, &label_interner);
@@ -803,7 +797,7 @@ fn main() {
     // `build_digests`/`run_corpus` call that touches `syn_units`.
     let syn_interner = reprise::intern::LabelInterner::new();
     let (syn_units, syn_pairs) = build_synthetic(&cfg, &syn_interner);
-    let syn_digests = build_digests(&syn_units, &cfg, &syn_interner);
+    let syn_digests = build_digests(&syn_units, &syn_interner);
     let syn_bag_sets = build_bag_sets(&syn_units, &cfg, &syn_interner);
     let syn_run = run_corpus(&syn_units, &syn_digests, &syn_bag_sets, &cfg, &syn_interner);
     #[derive(Default)]

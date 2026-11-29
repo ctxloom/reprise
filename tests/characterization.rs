@@ -12,7 +12,7 @@
 //! (mirrors the `UPDATE_GRAMMAR_SNAPSHOTS` pattern in `src/frontend`).
 
 use reprise::ScanReport;
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -195,43 +195,4 @@ fn wild_corpus_report_is_pinned_ir() {
         snapshots.push(canon);
     }
     assert_or_update("wild_ir.expected", &snapshots[0]);
-}
-
-#[test]
-fn wild_corpus_report_is_pinned_historical() {
-    // Historical-normalizer path (C fixtures excluded: C is IR-frontend-only, so a
-    // whole-tree historical scan would refuse; scan the historical-capable dirs
-    // individually and concatenate).
-    let dirs = [
-        "w1_gin_marshalxml",
-        "w2_ripgrep_bytecount",
-        "w3_ripgrep_sort",
-        "w4_serde_end",
-        "w5_serde_tagorcontent",
-        "w6_flask_maxprops",
-        "w7_click_chunkpump",
-        "w8_ripgrep_convert",
-        "w9_ripgrep_cpufeatures",
-    ];
-    let mut base = Config::default();
-    base.normalize.normalizer = Normalizer::Historical;
-    base.cache.mode = reprise::config::CacheMode::Off;
-    let mut snapshots: Vec<String> = Vec::new();
-    for (state, mutate) in gate_states() {
-        let mut cfg = base.clone();
-        mutate(&mut cfg);
-        let mut canon = String::new();
-        for dir in dirs {
-            let root = wild_root().join(dir);
-            let report = reprise::scan(&root, &cfg).expect("wild historical scan");
-            writeln!(canon, "#### {dir} ####").unwrap();
-            canon.push_str(&canonical(&report, &root));
-        }
-        assert!(
-            snapshots.iter().all(|prev| prev == &canon),
-            "gate state `{state}` changed the historical report (P2 violation)"
-        );
-        snapshots.push(canon);
-    }
-    assert_or_update("wild_historical.expected", &snapshots[0]);
 }

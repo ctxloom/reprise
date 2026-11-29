@@ -82,14 +82,8 @@ fn gather_features(probe: &Probe) -> Vec<String> {
     features
 }
 "#;
-    // Both extraction paths gate fold findings on the same sequence floor and must
-    // report the run identically.
-    let mut historical = Config::default();
-    historical.normalize.normalizer = reprise::config::Normalizer::Historical;
-    for report in [
-        scan_snippets("rs", &[src]),
-        scan_with("rs", &[src], &historical),
-    ] {
+    {
+        let report = scan_snippets("rs", &[src]);
         assert!(
             report
                 .groups

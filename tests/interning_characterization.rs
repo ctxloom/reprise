@@ -11,7 +11,7 @@
 //!   green AFTER the refactor is the FACTUAL test that decides the `EXTRACTION_VERSION`
 //!   bump question (P4, one-bump-campaign-wide) — not eyeballing/opinion.
 
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use std::path::PathBuf;
 use xxhash_rust::xxh3::xxh3_128;
 
@@ -19,7 +19,7 @@ fn wild_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/wild")
 }
 
-/// Non-C wild fixture dirs (historical normalizer supports these).
+/// Non-C wild fixture dirs.
 const WILD_DIRS: &[&str] = &[
     "w1_gin_marshalxml",
     "w2_ripgrep_bytecount",
@@ -32,23 +32,22 @@ const WILD_DIRS: &[&str] = &[
     "w9_ripgrep_cpufeatures",
 ];
 
-/// C-only wild fixture dirs (IR normalizer only — C has no historical profile).
+/// C-only wild fixture dirs.
 const WILD_C_DIRS: &[&str] = &["wc1_ext4_extspaceroot", "wc2_ext4_mbbits"];
 
-/// Extract every unit's fingerprint from `dirs` under `normalizer`, sorted into a
+/// Extract every unit's fingerprint from `dirs` under the default config, sorted into a
 /// deterministic order, then fold into one xxh3-128 over the concatenated
 /// little-endian fingerprint bytes (spec: one hash over the sorted list, not one
 /// assertion per unit — keeps this test small and still exhaustive).
-fn fingerprint_digest(dirs: &[&str], normalizer: Normalizer) -> u128 {
+fn fingerprint_digest(dirs: &[&str]) -> u128 {
     let mut cfg = Config::default();
-    cfg.normalize.normalizer = normalizer;
     cfg.cache.mode = reprise::config::CacheMode::Off;
     let mut fps: Vec<(String, (u32, u32), String, u128)> = Vec::new();
     for dir in dirs {
         let root = wild_root().join(dir);
         assert!(root.is_dir(), "missing wild fixture {dir}");
         let corpus = reprise::corpus_units(&root, &cfg)
-            .unwrap_or_else(|e| panic!("corpus_units({dir}) under {normalizer:?} failed: {e}"));
+            .unwrap_or_else(|e| panic!("corpus_units({dir}) failed: {e}"));
         for u in &corpus.units {
             fps.push((
                 u.file.to_string_lossy().into_owned(),
@@ -68,22 +67,10 @@ fn fingerprint_digest(dirs: &[&str], normalizer: Normalizer) -> u128 {
 }
 
 #[test]
-fn fingerprint_snapshot_is_stable_historical() {
-    let digest = fingerprint_digest(WILD_DIRS, Normalizer::Historical);
-    assert_eq!(
-        format!("{digest:032x}"),
-        "e3ad1949bfca6159672b0bbd2637b28b",
-        "historical-normalizer fingerprint digest drifted — the interning WP must not \
-         move any fingerprint; if this fails after a change, that change broke the \
-         byte-identical-fingerprints invariant, not this test"
-    );
-}
-
-#[test]
 fn fingerprint_snapshot_is_stable_ir() {
     let mut dirs: Vec<&str> = WILD_DIRS.to_vec();
     dirs.extend_from_slice(WILD_C_DIRS);
-    let digest = fingerprint_digest(&dirs, Normalizer::Ir);
+    let digest = fingerprint_digest(&dirs);
     assert_eq!(
         format!("{digest:032x}"),
         "e2449b6ddedd9afaceeef9d3b8ac2787",

@@ -1,7 +1,7 @@
 //! Phase-2 integration contract (spec §5.2 desugaring, §5.3 folding, §5.6
 //! sequence + near-miss tiers, §5.1 test policy), all at `scan` level.
 
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use reprise::report::ScanReport;
 use std::fs;
 use tempfile::TempDir;
@@ -16,25 +16,6 @@ fn scan_with(ext: &str, sources: &[&str], cfg: &Config) -> ScanReport {
 
 fn scan_snippets(ext: &str, sources: &[&str]) -> ScanReport {
     scan_with(ext, sources, &Config::default())
-}
-
-/// Same as [`scan_snippets`] but on the IR normalizer path (`[normalize] normalizer = "ir"`) —
-/// the switch-over recall gate for the near/region tiers under the canonical IR.
-fn scan_snippets_ir(ext: &str, sources: &[&str]) -> ScanReport {
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = Normalizer::Ir;
-    scan_with(ext, sources, &cfg)
-}
-
-/// Same as [`scan_snippets`] but pinned to the still-supported historical normalizer
-/// (`[normalize] normalizer = "historical"`) — for contracts calibrated to the larger
-/// historical tree, where a fixed-size difference stays a smaller fraction of the whole than
-/// under the ~18%-more-compact IR default (so a near-miss stays a whole-unit near match rather
-/// than tightening to an exact-region residual).
-fn scan_snippets_historical(ext: &str, sources: &[&str]) -> ScanReport {
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = Normalizer::Historical;
-    scan_with(ext, sources, &cfg)
 }
 
 /// Strongest tier of any group joining files 0 and 1, if any.
@@ -121,31 +102,21 @@ fn commutative_operand_order_converges() {
 }
 
 #[test]
-fn commutative_chain_flatten_converges_on_both_normalizers() {
-    // A 4-term chain exercises the left-spine flatten recursion (not just a single
-    // binary node) on BOTH consumers of chain flattening: the historical
-    // canonicalizer and the IR comm-sort pass.
+fn commutative_chain_flatten_converges() {
+    // A 4-term chain exercises the IR comm-sort pass's left-spine flatten recursion (not
+    // just a single binary node).
     let a = "def blend(a, b, c, d):\n    total = a + b + c + d\n    flag = total > 10 and a > 0 and d > 0\n    if flag:\n        total += b + a + d + c\n        total *= 3\n    return total\n";
     let b = "def blend(a, b, c, d):\n    total = d + c + b + a\n    flag = d > 0 and a > 0 and total > 10\n    if flag:\n        total += c + d + a + b\n        total *= 3\n    return total\n";
-    assert_pair(
-        &scan_snippets_historical("py", &[a, b]),
-        &["exact-normalized"],
-    );
-    assert_pair(&scan_snippets_ir("py", &[a, b]), &["exact-normalized"]);
+    assert_pair(&scan_snippets("py", &[a, b]), &["exact-normalized"]);
     // Precision control: `-` is not commutative, so the same operand reorder must
-    // not converge to an exact match on either normalizer.
+    // not converge to an exact match.
     let c = a.replace('+', "-");
     let d = b.replace('+', "-");
-    for report in [
-        scan_snippets_historical("py", &[&c, &d]),
-        scan_snippets_ir("py", &[&c, &d]),
-    ] {
-        assert_ne!(
-            pair_tier(&report).as_deref(),
-            Some("exact-normalized"),
-            "a reordered non-commutative chain must not converge exactly"
-        );
-    }
+    assert_ne!(
+        pair_tier(&scan_snippets("py", &[&c, &d])).as_deref(),
+        Some("exact-normalized"),
+        "a reordered non-commutative chain must not converge exactly"
+    );
 }
 
 #[test]
@@ -210,11 +181,9 @@ fn tree_recursion_control_does_not_converge() {
     assert_no_substantial_pair(&scan_snippets("py", &[PY_ITER, PY_TREE]));
 }
 
-/// Fingerprint under the IR normalizer (`[normalize] normalizer = "ir"`).
-fn fp_ir(src: &str, lang: reprise::lang::Lang) -> u128 {
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = Normalizer::Ir;
-    let units = reprise::units_from_source(src, lang, &cfg);
+/// A unit's fingerprint under the default config.
+fn fp(src: &str, lang: reprise::lang::Lang) -> u128 {
+    let units = reprise::units_from_source(src, lang, &Config::default());
     assert_eq!(units.len(), 1, "expected exactly one unit in:\n{src}");
     units[0].fingerprint
 }
@@ -226,8 +195,8 @@ fn py_tail_recursion_converges_with_iteration_ir() {
     // parallel `Assign` the iterative multi-assign has, and both decompose identically.
     use reprise::lang::Lang;
     assert_eq!(
-        fp_ir(PY_ITER, Lang::Python),
-        fp_ir(PY_TAIL, Lang::Python),
+        fp(PY_ITER, Lang::Python),
+        fp(PY_TAIL, Lang::Python),
         "Python tail recursion must converge with iteration on the IR path",
     );
 }
@@ -241,8 +210,8 @@ fn rust_tail_recursion_converges_with_iteration_ir() {
     let iter = "fn reduce_pair(mut a: u64, mut b: u64, log: &mut Vec<String>) -> u64 {\n    while b != 0 {\n        log.push(format!(\"step: {a} {b}\"));\n        (a, b) = (b, a % b);\n    }\n    return a;\n}\n";
     let tail = "fn reduce_pair(a: u64, b: u64, log: &mut Vec<String>) -> u64 {\n    if b == 0 {\n        return a;\n    }\n    log.push(format!(\"step: {a} {b}\"));\n    return reduce_pair(b, a % b, log);\n}\n";
     assert_eq!(
-        fp_ir(iter, Lang::Rust),
-        fp_ir(tail, Lang::Rust),
+        fp(iter, Lang::Rust),
+        fp(tail, Lang::Rust),
         "Rust tail recursion must converge with iteration on the IR path",
     );
 }
@@ -257,8 +226,8 @@ fn tree_recursion_control_stays_distinct_ir() {
     // `py_tail_recursion_converges_with_iteration_ir`, which must stay green alongside this.
     use reprise::lang::Lang;
     assert_ne!(
-        fp_ir(PY_ITER, Lang::Python),
-        fp_ir(PY_TREE, Lang::Python),
+        fp(PY_ITER, Lang::Python),
+        fp(PY_TREE, Lang::Python),
         "iterative gcd must not converge (as a unit) with the tree-recursive control on IR",
     );
 }
@@ -272,8 +241,8 @@ fn branchy_tail_recursion_stays_distinct_ir() {
     let iter = "def walk(n, acc):\n    while n > 0:\n        acc = acc + n\n        n = n - 1\n    return acc\n";
     let branchy = "def walk(n, acc):\n    if n <= 0:\n        return acc\n    if n % 2 == 0:\n        return walk(n - 1, acc + n)\n    return walk(n - 2, acc + n)\n";
     assert_ne!(
-        fp_ir(iter, Lang::Python),
-        fp_ir(branchy, Lang::Python),
+        fp(iter, Lang::Python),
+        fp(branchy, Lang::Python),
         "branchy (two-tail-call) recursion must not lower to a loop on IR",
     );
 }
@@ -288,8 +257,8 @@ fn tuple_index_loop_converges_with_tuple_foreach_ir() {
     let foreach = "def f(entries):\n    out = []\n    for label, score in entries:\n        out.append(label + str(score))\n    return out\n";
     let index = "def f(entries):\n    out = []\n    for i in range(len(entries)):\n        label, score = entries[i]\n        out.append(label + str(score))\n    return out\n";
     assert_eq!(
-        fp_ir(foreach, Lang::Python),
-        fp_ir(index, Lang::Python),
+        fp(foreach, Lang::Python),
+        fp(index, Lang::Python),
         "tuple foreach must converge with the tuple index loop on IR",
     );
 }
@@ -302,18 +271,7 @@ fn rust_tuple_index_loop_converges_with_tuple_foreach_ir() {
     let foreach = "pub fn f(entries: &[(String, i64)]) -> i64 {\n    let mut t = 0;\n    for (label, score) in entries {\n        t += score;\n    }\n    t\n}\n";
     let index = "pub fn f(entries: &[(String, i64)]) -> i64 {\n    let mut t = 0;\n    let mut i = 0;\n    while i < entries.len() {\n        let (label, score) = &entries[i];\n        i += 1;\n        t += score;\n    }\n    t\n}\n";
     assert_pair(
-        &scan_snippets_ir("rs", &[foreach, index]),
-        &["exact-normalized", "near-normalized"],
-    );
-}
-
-#[test]
-fn unrolled_loop_converges_with_rolled_ir() {
-    // Regression (IR path): a folded `REPEAT` (the unrolled body) converges with the rolled loop's
-    // lowered form via the AU REPEAT-vs-loop-core special case — which needs the IR `Loop` kind
-    // recognized as the loop core (the historical profile only knows `while True`).
-    assert_pair(
-        &scan_snippets_ir("py", &[PY_ROLLED, PY_UNROLLED]),
+        &scan_snippets("rs", &[foreach, index]),
         &["exact-normalized", "near-normalized"],
     );
 }

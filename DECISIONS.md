@@ -2581,3 +2581,60 @@ IR finds one genuinely shared region there, the `b == 0` guard plus the `log.app
 **Limits.** The ≈7% tilt means IR rejects some near pairs that historical accepted at the
 margin, and the reverse also happens. The tilt is measured on one corpus, and the gate is not
 recalibrated for IR.
+
+## D84 — Rust, Python and Go have one normalizer; the setting is gone; the TS/Kotlin inliner works (2026-11-28)
+
+**The finding** (the 2026-11-28 session scratch `out-retire-historical/`). The used-cloak parity
+gate held: recall per language cell is identical under both normalizers, and the phase-2 gap is
+closed by D83. Two facts surfaced on the way to deleting the Rust/Python/Go historical profiles:
+- **The historical inliner never fired for TypeScript or Kotlin.** `calls_inlined` was 0 on every
+  fixture, so their `t4-inline-helper` cells converged only on the near tier, and
+  `t4-mutual-recursion` could not be reached. TS: `Shapes::block_kind` was `block` for every
+  historical language, but a TS body is a `statement_block`, so no statement-site splice was
+  ever found. TS has no expression block either. Kotlin: a call's callee is its first child (no
+  `function` field), its arguments are wrapped in `value_argument`, a statement-site call is the
+  bare call, a function's body is an unfielded `block` child (no `body` field), and `return` /
+  `=` are expression-kinded. The Kotlin api-profile tier read the same callee lookup and formed no
+  signatures either (0 on a Kotlin twin of the api fixture; 2 after).
+- **`min_unit_floor()` and `histogram_min_votes()` selected by the global normalizer**, so under
+  the default config TypeScript and Kotlin already ran on the IR floors (33 tokens, 4 votes).
+
+**Rulings (the Captain).**
+1. *Fix the TS/Kotlin inliner, then delete.* The quirks are per-language arms inside
+   `inline::Shapes`: `Shapes::Historical` carries its `Lang`; `Shapes::unit_body` is the one
+   body lookup (the call-site projection and `splice_body` read it). TDD, red first:
+   `tests/phase3.rs` `inline_variant_converges_with_hand_inlined_copy_{ts,kt}`,
+   `mutual_recursion_pair_is_tagged_and_merged_ts_kt`. D72 holds: `tests/inline_accounting.rs`
+   has TS/Kotlin twins of the thin-caller and written-out contracts (the TS thin pair is rejected
+   by `inline_caller_floor`).
+2. *Keep today's IR floors.* With the setting gone, `min_unit_tokens` (33) and
+   `histogram_min_votes` (4) are the only values, for every language; the `_ir` twins are deleted.
+   No historical floors are reintroduced for TypeScript/Kotlin, so their output does not move.
+
+**Decision.** `src/lang/{rust,python,go}.rs`, `Normalizer` and the `[normalize] normalizer` key are
+deleted. Which normalizer a file takes is a fact of its language: an IR frontend (Rust, Python,
+Go, C) or a `LanguageProfile` (TypeScript, TSX, Kotlin). `unit::is_ir(lang)` is
+`frontend::has_ir_frontend(lang)`; `Lang::profile()` panics for an IR language. The cache key
+drops the normalizer bytes: `EXTRACTION_VERSION` 12. `just bench-mutations-ir` and
+`bench-mutations-historical` are removed; `bench-mutations` prints per-language cells and, for
+phase 3, the tier each variant converged through. Historical-pinned Rust/Python/Go tests are
+re-pointed to the default config (the IR) or deleted where they only exercised the removed
+profiles (`c_historical_policy.rs`, the historical wild snapshot and fingerprint digest).
+
+**Measured** (`out-retire-historical/`):
+- Self-scan of the labelled tree (28dc650): findings byte-identical to 21c8614
+  (`self-s8.json`). ctxloom (328f9f3): identical (`ctx-s8.json`).
+- The same tree with `src/lang/{rust,python,go}.rs` removed (`self-s8-del.json`,
+  `s8-lost-labels.txt`): exactly 42 labelled groups stop matching, all of them design §1a copies,
+  0 outside them. 9 strong: the 8 copy and ir-vs-historical groups, plus g3 whose
+  kotlin+typescript `rewrite_tail_sites` residue is still reported (its member set shrank).
+  31 marginal, 2 incidental.
+- bench-mutations: every pre-existing cell unchanged. New TS/Kotlin cells (`t2r`, `ctl`,
+  `t4-inline-helper`, `t4-mutual-recursion`) pass, and every TS/Kotlin t4 cell converges
+  through `inline-assisted`. On the historical floors (40/5, now retired) TS
+  `t4-mutual-recursion` was 0/1.
+- benches/wild + mutations fixtures: the only change from the inliner fix is 4 new TS/Kotlin
+  `inline-assisted` groups.
+
+**Limits.** No TS/Kotlin label set exists, so their gates are recall only. The Kotlin api-tier
+change is unmeasured on a real Kotlin corpus.

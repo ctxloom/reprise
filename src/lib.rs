@@ -181,25 +181,6 @@ fn extract_corpus(
     // rayon worker closure below.
     let label_interner = crate::intern::LabelInterner::new();
 
-    // `normalizer = "historical"` has no `LanguageProfile` for C (WP-K1a: C is IR-frontend
-    // only — CLAUDE.md, the historical per-grammar layer is retired for new languages).
-    // Fail loudly, up front, with a clean actionable error — before spending any work — rather
-    // than let a per-file historical extraction reach `Lang::C.profile()` (which panics; see
-    // `lang::Lang::profile`/`unit::extract_file_units_keep_raw`, the lower-level belt-and-
-    // suspenders guard for callers that bypass this entry point).
-    if config.normalize.normalizer == config::Normalizer::Historical
-        && let Some((path, lang)) = files
-            .iter()
-            .find(|(_, lang)| !lang.has_historical_profile())
-    {
-        anyhow::bail!(
-            "`normalizer = \"historical\"` does not support {lang:?} ({}) — C is IR-frontend-\
-             only; select `normalizer = \"ir\"` (the default) or exclude these files from the \
-             scan",
-            path.display(),
-        );
-    }
-
     enum FileOutcome {
         /// (extraction, content digest, line count, cache hit, D19 cache key,
         /// language) — the digest and line count are cheap-to-compute-now facts
@@ -320,7 +301,7 @@ fn extract_corpus(
                     let file_idx = raw_tree_files.len() as u32;
                     let unit_start = units.len() as u32;
                     for (unit, tree) in extracted.units.iter().zip(&extracted.raw_trees) {
-                        let shapes = inline::Shapes::for_lang(unit.lang, config);
+                        let shapes = inline::Shapes::for_lang(unit.lang);
                         let body = shapes.unit_body(tree);
                         let mut calls = Vec::new();
                         if let Some(b) = body {
@@ -359,13 +340,7 @@ fn extract_corpus(
         // overshoot a sane budget between checks). `sink: None` (the public
         // path) never reaches this — INVARIANT 0.
         if let Some(spill) = sink.as_mut() {
-            spill.after_wave(
-                wave_start,
-                &mut units,
-                &mut digests,
-                config,
-                &label_interner,
-            )?;
+            spill.after_wave(wave_start, &mut units, &mut digests, &label_interner)?;
         }
     }
     stats.units_indexed = units.len();
@@ -409,7 +384,6 @@ fn extract_corpus(
                     digest::compute(
                         u.tree.expect_resident(),
                         u.lang,
-                        config,
                         u.variant.is_none(),
                         &label_interner,
                     )
@@ -529,18 +503,17 @@ impl ScanSpill {
         wave_start: usize,
         units: &mut [Unit],
         digests: &mut Vec<digest::UnitDigest>,
-        config: &Config,
         li: &std::sync::Arc<crate::intern::LabelInterner>,
     ) -> anyhow::Result<()> {
         if self.spilling {
             // Already engaged: stream just this wave.
-            self.spill_range(wave_start, units.len(), units, digests, config, li)
+            self.spill_range(wave_start, units.len(), units, digests, li)
         } else if self.should_engage() {
             // The flip: lazily create the pack, then RETROACTIVELY spill
             // every unit accumulated so far (0..end, not wave_start..end —
             // this wave's units included) while it is still resident.
             self.create_pack_lazily(li)?;
-            self.spill_range(0, units.len(), units, digests, config, li)?;
+            self.spill_range(0, units.len(), units, digests, li)?;
             self.spilling = true;
             Ok(())
         } else {
@@ -575,7 +548,6 @@ impl ScanSpill {
         end: usize,
         units: &mut [Unit],
         digests: &mut Vec<digest::UnitDigest>,
-        config: &Config,
         li: &std::sync::Arc<crate::intern::LabelInterner>,
     ) -> anyhow::Result<()> {
         let packs = self
@@ -583,13 +555,7 @@ impl ScanSpill {
             .as_ref()
             .expect("spill_range called before the pack exists — wiring bug");
         for u in &mut units[start..end] {
-            let mut d = digest::compute(
-                u.tree.expect_resident(),
-                u.lang,
-                config,
-                u.variant.is_none(),
-                li,
-            );
+            let mut d = digest::compute(u.tree.expect_resident(), u.lang, u.variant.is_none(), li);
             if let unit::TreeSlot::Resident(t) = &u.tree {
                 let key = packs
                     .trees
@@ -902,7 +868,6 @@ pub fn scan_source(
                     digest::compute(
                         variant.tree.expect_resident(),
                         variant.lang,
-                        config,
                         false,
                         &label_interner,
                     )
@@ -1666,7 +1631,7 @@ mod tests {
         for (i, unit) in corpus.units.iter().enumerate() {
             let tree = memo.unit(i);
             let tree = &tree;
-            let shapes = inline::Shapes::for_lang(unit.lang, &cfg);
+            let shapes = inline::Shapes::for_lang(unit.lang);
             let body = shapes.unit_body(tree);
             let expected_body_child_count = body.map(|b| b.children.len() as u32);
             let expected_body_tokens = body.map_or(0, |b| b.token_count());
@@ -1730,7 +1695,7 @@ def nested(x):
         let kw_arg = label_interner.intern("keyword_argument");
         for (i, unit) in fu.units.iter().enumerate() {
             let tree = &fu.raw_trees[i];
-            let shapes = inline::Shapes::for_lang(unit.lang, &cfg);
+            let shapes = inline::Shapes::for_lang(unit.lang);
             let body = lang::child_field(tree, "body");
             let mut calls = Vec::new();
             if let Some(b) = body {
@@ -1778,7 +1743,7 @@ def nested(x):
             lang::child_field(tree, "body").is_none(),
             "Kotlin grammar has no \"body\" field"
         );
-        let shapes = inline::Shapes::for_lang(lang::Lang::Kotlin, &cfg);
+        let shapes = inline::Shapes::for_lang(lang::Lang::Kotlin);
         let body_child_count = shapes.unit_body(tree).map(|b| b.children.len() as u32);
         assert_eq!(body_child_count, Some(2), "the body block's two statements");
     }

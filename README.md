@@ -355,19 +355,14 @@ Rust, Python, TypeScript (including TSX), Go, Kotlin, and C. Matching is
 **same-language only** — a Python unit is never compared against a Rust one — so
 multi-language repos scan cleanly with each language partitioned independently.
 
-**C is IR-frontend-only.** It works on the `ir` normalizer, which is the default,
-so `reprise scan` and `reprise check` handle C out of the box with no
-configuration. It has no historical `LanguageProfile` and will not get one. If
-you set `[normalize] normalizer = "historical"` and the scan contains `.c`/`.h`
-files, reprise refuses the scan with an error naming the first such file, rather
-than skipping the files or degrading quietly. Either keep the default normalizer
-or exclude those files from the scan. `.h` parses as C until there is C++
-support.
+Rust, Python, Go and C lower to one canonical IR (`src/frontend` + `src/ir`).
+TypeScript and Kotlin have no IR frontend yet and lower through their per-language
+`LanguageProfile` (`src/lang`). This is a fact of the language, not a setting. `.h`
+parses as C until there is C++ support.
 
 **Planned:** Java, C#, and C++. A new language is one IR frontend (`src/frontend`),
-which is where C came from; the older per-language `LanguageProfile` layer under
-`src/lang` still backs the five original languages on the `historical` path but is
-retired for new ones.
+which is where C came from; the per-language `LanguageProfile` layer is retired for
+new languages.
 
 ## Output formats
 

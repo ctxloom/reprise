@@ -1196,7 +1196,7 @@ pub fn verify_pair(
     // The historical `LanguageProfile` is anti_unify's structural oracle ONLY on the historical
     // path; the IR path answers those predicates from canonical-IR kinds, so bind a profile
     // solely when `!ir` and pass `None` otherwise (keeps the IR path off `LanguageProfile`).
-    let ir = crate::unit::is_ir(lang, cfg);
+    let ir = crate::unit::is_ir(lang);
     let profile = (!ir).then(|| lang.profile());
     let outcome = au::anti_unify(&ta, &tb, profile, ir, li);
     if outcome.divergence > cfg.thresholds.max_divergence {

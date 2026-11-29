@@ -1,7 +1,8 @@
 ---
 title: Similarity IR — a purpose-built intermediate representation for reprise
-status: authoritative design; P1 landed through increment 9 — Rust/Python/Go frontends
-  + Branch switch/match↔if-chain convergence, IR-selectable via `normalizer = "ir"`;
+status: authoritative design; P1 landed through increment 9 — Rust/Python/Go (and later C)
+  frontends + Branch switch/match↔if-chain convergence; the IR is the only normalizer for
+  those languages (P3 for Rust/Python/Go landed, D84);
   transform-seam refactor (D-IR-12, docs/transform-seam.md) and ⚠ nodes (ANF §13,
   try/catch D-IR-11) still pending (2026-07-04)
 sessions:
@@ -195,7 +196,10 @@ profiles) and an interface seam (a frontend contract replacing the
   **RESOLVED (2026-07-04, user): coexist via a non-boolean, plugin-extensible
   `[normalize] normalizer` selector (NOT a build flag) — the IR is one plugin and more
   may register later. Wired at `unit.rs`'s extraction seam (`normalizer = "ir"` →
-  `frontend::extract_ir_units`); default stays `"historical"`.**
+  `frontend::extract_ir_units`); default stays `"historical"`.** The selector then became
+  `"ir"` by default (§8), and was deleted with the Rust/Python/Go historical hooks (D84):
+  which normalizer a file takes is now a fact of its language (an IR frontend, or a
+  TypeScript/Kotlin `LanguageProfile`), not a setting.
 
 - **D-IR-4 · Node-set growth discipline.** Start minimal; a new canonical node
   (any ⚠) requires a driving benchmark case, per spec §12 (D11/D25). → **Recommendation:
@@ -233,7 +237,10 @@ profiles) and an interface seam (a frontend contract replacing the
 - **P2 — Remaining frontends** (TS, Go, Kotlin), each gated.
 - **P3 — Retire** the `LanguageProfile` normalization hooks once all languages hit
   parity. Bump `cache::FINGERPRINT_SCHEME`/`EXTRACTION_VERSION` (D19/D30) — the IR
-  changes the canonical form, so every cache key must move.
+  changes the canonical form, so every cache key must move. **Landed for Rust, Python and
+  Go (D84, `EXTRACTION_VERSION` 12):** their `src/lang` profiles and the `[normalize]
+  normalizer` setting are deleted. TypeScript and Kotlin keep their profiles until they
+  have IR frontends.
 
 ## 10. Non-goals
 
@@ -471,7 +478,7 @@ if / else-if chains, `match`/`when`/`switch`, and ternary. Resolves the §5 ⚠ 
   language-divergent surface (Rust patterns, Python structural patterns, Kotlin `when`,
   Go type switches, TS discriminated unions).
 - **Value arms fold the subject into the guard — the mechanism that converges switch/match
-  with if-chains (landed, IR-selectable via `normalizer = "ir"`, 2026-07-04).** A
+  with if-chains (landed 2026-07-04).** A
   subject-as-separate-element form was tried first and *blocked* this convergence (a bare
   `if subj == 1` has no subject element to line up against a switch's), so the subject
   folds into each guard instead: a value arm `case 1:` → `subj == 1` — **byte-identical to

@@ -2,7 +2,7 @@
 //! (`normalize(normalize(t)) == normalize(t)`), and source spans survive.
 //! Runs over the mutation-benchmark seeds plus inline snippets.
 
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use reprise::frontend::{extract_ir_units, has_ir_frontend, run_passes};
 use reprise::ir::TransformLog;
 use reprise::lang::Lang;
@@ -42,6 +42,8 @@ fn seed_sources() -> Vec<(String, Lang)> {
     out
 }
 
+/// Loop-heavy units in every language with an IR frontend (Rust, Python) and in each with a
+/// historical profile (TypeScript, Kotlin).
 fn inline_sources() -> Vec<(String, Lang)> {
     vec![
         (
@@ -52,16 +54,33 @@ fn inline_sources() -> Vec<(String, Lang)> {
             "def f(xs):\n    acc = 0\n    while acc < 10:\n        acc += 1\n    for x in xs:\n        acc += x\n    return acc\n".to_string(),
             Lang::Python,
         ),
+        (
+            "function f(xs: number[]): number {\n  let acc = 0;\n  while (acc < 10) {\n    acc += 1;\n  }\n  for (const x of xs) {\n    acc += x;\n  }\n  return acc;\n}\n".to_string(),
+            Lang::TypeScript,
+        ),
+        (
+            "fun f(xs: List<Int>): Int {\n    var acc = 0\n    while (acc < 10) {\n        acc += 1\n    }\n    for (x in xs) {\n        acc += x\n    }\n    return acc\n}\n".to_string(),
+            Lang::Kotlin,
+        ),
     ]
 }
 
-/// The seed + inline corpus restricted to languages with an IR frontend (Rust/Python/Go);
-/// TypeScript/Kotlin have none and fall back to the historical normalizer under `ir`.
+/// The seed + inline corpus restricted to languages with an IR frontend (Rust/Python/Go).
 fn ir_sources() -> Vec<(String, Lang)> {
     seed_sources()
         .into_iter()
         .chain(inline_sources())
         .filter(|(_, lang)| has_ir_frontend(*lang))
+        .collect()
+}
+
+/// The seed + inline corpus restricted to the languages that lower through a historical
+/// profile (TypeScript, Kotlin): the inputs of `apply_passes`.
+fn historical_sources() -> Vec<(String, Lang)> {
+    seed_sources()
+        .into_iter()
+        .chain(inline_sources())
+        .filter(|(_, lang)| lang.has_historical_profile())
         .collect()
 }
 
@@ -100,7 +119,7 @@ fn assert_spans_survive(root: &NormNode, src_len: usize, name: &str, lang: Lang)
 fn normalization_is_idempotent() {
     let cfg = Config::default();
     let label_interner = reprise::intern::LabelInterner::new();
-    for (src, lang) in seed_sources().into_iter().chain(inline_sources()) {
+    for (src, lang) in historical_sources() {
         for (name, raw) in raw_units_from_source(&src, lang) {
             let once = apply_passes(raw.clone(), lang, &cfg, &label_interner);
             let twice = apply_passes(once.clone(), lang, &cfg, &label_interner);
@@ -116,7 +135,7 @@ fn normalization_is_idempotent() {
 fn normalization_is_deterministic() {
     let cfg = Config::default();
     let label_interner = reprise::intern::LabelInterner::new();
-    for (src, lang) in seed_sources().into_iter().chain(inline_sources()) {
+    for (src, lang) in historical_sources() {
         let a: Vec<_> = raw_units_from_source(&src, lang)
             .into_iter()
             .map(|(_, t)| apply_passes(t, lang, &cfg, &label_interner))
@@ -134,7 +153,7 @@ fn spans_survive_normalization() {
     // Spec §4 hard requirement: every normalized node maps back into the source.
     let cfg = Config::default();
     let label_interner = reprise::intern::LabelInterner::new();
-    for (src, lang) in seed_sources().into_iter().chain(inline_sources()) {
+    for (src, lang) in historical_sources() {
         for (name, raw) in raw_units_from_source(&src, lang) {
             let normed = apply_passes(raw, lang, &cfg, &label_interner);
             assert_spans_survive(&normed, src.len(), &name, lang);
@@ -172,7 +191,8 @@ fn ir_loop_exit_folds_to_fixpoint_and_is_idempotent() {
 
 // ---------- IR-path property tests (the now-DEFAULT normalizer, spec §5.2) ----------
 //
-// The historical property tests above run `apply_passes`; these are their IR-path analogs
+// The historical property tests above run `apply_passes` (TypeScript, Kotlin); these are their
+// IR-path analogs
 // over the SAME corpus, for the IR-frontend languages (Rust/Python/Go). Each asserts a
 // property that must already hold — a failure is a real non-idempotence/nondeterminism/
 // span bug, to be reported rather than masked.
@@ -243,14 +263,8 @@ fn ir_spans_survive_normalization() {
 #[test]
 fn units_meet_phase1_floor() {
     // Guard for the benchmark itself: seeds must clear `min_unit_tokens`,
-    // otherwise mutation recall silently tests nothing (DECISIONS.md D6). Pinned to the
-    // historical normalizer: it asserts the historical floor (40) against historical-path
-    // token counts. The IR default uses a lower, compaction-scaled floor
-    // (`min_unit_tokens_ir` = 33) and more compact counts (e.g. `reduce_pair` is 36 IR
-    // tokens — above the IR floor but below 40); the IR seed-floor guard rides on
-    // `just bench-mutations-ir`.
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = Normalizer::Historical;
+    // otherwise mutation recall silently tests nothing (DECISIONS.md D6).
+    let cfg = Config::default();
     for (src, lang) in seed_sources() {
         let units = reprise::units_from_source(&src, lang, &cfg);
         assert_eq!(units.len(), 1);

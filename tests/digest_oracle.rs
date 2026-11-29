@@ -87,30 +87,22 @@ fn corpus_units_digests_match_the_tree_functions() {
     // semantics — P2's under-budget path does zero new work), so the oracle
     // forces the gate: trees are still resident at the corpus_units boundary,
     // which is exactly what lets it compare digest fields against the trees.
-    let root = wild_root();
-    for normalizer in ["ir", "historical"] {
+    // The wild corpus covers the IR languages; the mutation seeds add TypeScript and Kotlin,
+    // whose trees come from their historical profiles.
+    let roots = [
+        wild_root(),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("benches/mutations/seeds"),
+    ];
+    {
         let mut cfg = Config::default();
         cfg.cache.mode = reprise::config::CacheMode::Off;
         cfg.memory.force_gate = reprise::config::ForceGate::Always;
-        if normalizer == "historical" {
-            cfg.normalize.normalizer = reprise::config::Normalizer::Historical;
-        }
-        // Historical refuses C files (IR-frontend-only) — scan a C-free subdir set
-        // for that path; the IR path scans the whole tree including C.
-        let roots: Vec<PathBuf> = if normalizer == "historical" {
-            ["w1_gin_marshalxml", "w4_serde_end", "w6_flask_maxprops"]
-                .iter()
-                .map(|d| root.join(d))
-                .collect()
-        } else {
-            vec![root.clone()]
-        };
         for r in roots {
             let corpus = reprise::corpus_units(&r, &cfg).expect("corpus_units");
             assert_eq!(
                 corpus.digests.len(),
                 corpus.units.len(),
-                "digests must be index-aligned with units ({normalizer})"
+                "digests must be index-aligned with units ({r:?})"
             );
             assert!(!corpus.units.is_empty(), "empty fixture corpus {r:?}");
             for (u, d) in corpus.units.iter().zip(&corpus.digests) {
@@ -118,7 +110,6 @@ fn corpus_units_digests_match_the_tree_functions() {
                 let fresh = digest::compute(
                     u.tree.expect_resident(),
                     u.lang,
-                    &cfg,
                     u.variant.is_none(),
                     &corpus.label_interner,
                 );
@@ -162,7 +153,6 @@ fn variant_digest_carries_no_plain_only_fields() {
     let d = digest::compute(
         units[0].tree.expect_resident(),
         units[0].lang,
-        &cfg,
         false,
         &label_interner,
     );

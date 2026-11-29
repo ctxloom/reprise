@@ -304,7 +304,7 @@ pub(crate) fn lower_source(
     Some(lower_unit(fe, func, src, log))
 }
 
-/// The **IR normalizer plugin** (selected via `[normalize] normalizer = "ir"`):
+/// The **IR normalizer** (every language with an IR frontend):
 /// lower a function CST node to canonical IR and run the language-agnostic passes,
 /// producing the normalized tree the matching pipeline consumes (D-IR-1a).
 ///
@@ -444,10 +444,9 @@ fn ir_root_kinds(lang: Lang) -> &'static [&'static str] {
     }
 }
 
-/// Whether an IR frontend exists for `lang`. When `[normalize] normalizer = "ir"` is
-/// selected but a language has no frontend yet (TS, Kotlin), extraction falls back to
-/// the historical normalizer so those files still scan (a per-language capability gate,
-/// not a global switch — the phased rollout, `docs/SIMILARITY-IR.md` §9 P2).
+/// Whether an IR frontend exists for `lang`. A language without one yet (TS, Kotlin)
+/// lowers through its historical `LanguageProfile` (a per-language fact, not a setting;
+/// D84, `docs/SIMILARITY-IR.md` §9).
 pub fn has_ir_frontend(lang: Lang) -> bool {
     !ir_root_kinds(lang).is_empty()
 }

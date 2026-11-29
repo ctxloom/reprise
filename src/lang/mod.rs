@@ -1,11 +1,9 @@
-//! Language support behind a trait (spec §3): a language is one
-//! `LanguageProfile` impl plus grammar hooks. Matching is same-language only;
-//! each profile owns its node-kind space with no cross-language obligations.
+//! Language identity (spec §3) and the historical `LanguageProfile` normalizer.
+//! Matching is same-language only. Rust, Python, Go and C lower through their IR
+//! frontends (`src/frontend`); TypeScript and Kotlin have no IR frontend yet and lower
+//! through a `LanguageProfile` here, each owning its own node-kind space (D84).
 
-pub mod go;
 pub mod kotlin;
-pub mod python;
-pub mod rust;
 pub mod typescript;
 
 use crate::intern::{Field, Kind};
@@ -35,13 +33,8 @@ pub enum Lang {
     Tsx,
     Go,
     Kotlin,
-    /// C (`.c`/`.h` — `.h` parses as C until C++ support exists, WP-K1a). **IR-frontend
-    /// only**: unlike every other language here, C has no historical `LanguageProfile` and
-    /// none will be written (CLAUDE.md: the historical per-grammar layer is retired for new
-    /// languages) — `profile()` has no real implementation for `C` (see
-    /// [`has_historical_profile`](Lang::has_historical_profile)). `normalizer = "historical"`
-    /// is refused before extraction ever reaches `profile()` for a C file (see
-    /// `unit::extract_file_units_keep_raw` and `corpus_units` in `src/lib.rs`).
+    /// C (`.c`/`.h` — `.h` parses as C until C++ support exists, WP-K1a). IR-frontend
+    /// only, like Rust, Python and Go.
     C,
 }
 
@@ -73,32 +66,23 @@ impl Lang {
         }
     }
 
-    /// Whether [`profile`](Lang::profile) is safe to call for this language — false only for
-    /// `C`. Every historical-path entry point (`unit::extract_file_units_keep_raw`,
-    /// `corpus_units`) must check this (or the equivalent `normalizer = "ir"` capability gate)
-    /// before reaching `profile()`, since `C`'s arm has no real implementation.
+    /// Whether this language lowers through a historical [`LanguageProfile`]: exactly the
+    /// languages without an IR frontend (TypeScript, TSX, Kotlin; D84). Only for these is
+    /// [`profile`](Lang::profile) callable.
     pub fn has_historical_profile(self) -> bool {
-        !matches!(self, Lang::C)
+        matches!(self, Lang::TypeScript | Lang::Tsx | Lang::Kotlin)
     }
 
+    /// The historical profile of a language without an IR frontend. Every caller reaches this
+    /// only behind `!unit::is_ir(lang)`; a language with an IR frontend has no profile.
     pub fn profile(self) -> &'static dyn LanguageProfile {
         match self {
-            Lang::Rust => &rust::RustProfile,
-            Lang::Python => &python::PythonProfile,
             // Both TS dialects share one profile (identical node-kind space).
             Lang::TypeScript | Lang::Tsx => &typescript::TypeScriptProfile,
-            Lang::Go => &go::GoProfile,
             Lang::Kotlin => &kotlin::KotlinProfile,
-            // C is IR-frontend-only (see `has_historical_profile`): every caller reachable in
-            // production checks that gate first (`unit::extract_file_units_keep_raw` asserts
-            // it, and `corpus_units` bails even earlier with a clean error), so this arm is
-            // unreachable there. It stays a clear, named panic — not a silent bad value —
-            // for any lower-level caller that bypasses those guards.
-            Lang::C => panic!(
-                "Lang::C has no historical LanguageProfile (C is IR-frontend-only); this is \
-                 unreachable via `unit::extract_file_units_keep_raw`/`corpus_units`, which \
-                 refuse `normalizer = \"historical\"` for C before calling profile() — if you \
-                 hit this, you bypassed that guard (e.g. via a direct historical-path call)",
+            Lang::Rust | Lang::Python | Lang::Go | Lang::C => panic!(
+                "Lang::{self:?} has no historical LanguageProfile: it lowers through its IR \
+                 frontend, and every profile() caller is behind `!unit::is_ir(lang)`"
             ),
         }
     }

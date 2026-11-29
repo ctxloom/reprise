@@ -43,7 +43,7 @@ static PARAM_FIELD: LazyLock<Field> = LazyLock::new(|| Field::intern("param"));
 
 /// The tree-shape primitives the inliner and the api-profile tier (`crate::api`) read
 /// through, so one algorithm serves both the historical per-grammar trees and the
-/// canonical IR (`normalizer = "ir"`). This is the only such shim: the api tier's
+/// canonical IR. This is the only such shim: the api tier's
 /// call/loop/branch/return/tail queries are methods here, not a second enum.
 /// The `Historical` arm reproduces the per-language [`LanguageProfile`] hooks
 /// byte-for-byte, plus the few grammar shapes the historical trees do not share
@@ -58,13 +58,12 @@ pub enum Shapes {
 }
 
 impl Shapes {
-    /// Pick the shape family a unit was extracted with: IR when the active normalizer
-    /// is `"ir"` and `lang` has a frontend, else the historical profile (which also
-    /// covers the TS/Kotlin fallback under `normalizer = "ir"`, §9 P2).
-    pub fn for_lang(lang: Lang, cfg: &Config) -> Shapes {
+    /// Pick the shape family a unit was extracted with: IR when `lang` has a frontend,
+    /// else its historical profile (TypeScript, Kotlin).
+    pub fn for_lang(lang: Lang) -> Shapes {
         // `unit::is_ir` is the single IR-eligibility predicate, so the shape family
         // always agrees with the normalizer extraction used.
-        if crate::unit::is_ir(lang, cfg) {
+        if crate::unit::is_ir(lang) {
             Shapes::Ir(lang)
         } else {
             Shapes::Historical(lang, lang.profile())
@@ -785,7 +784,7 @@ pub fn expand_unit(
     memo: &RawTreeMemo,
 ) -> Expansion {
     let lang = units[unit_idx].lang;
-    let shapes = Shapes::for_lang(lang, cfg);
+    let shapes = Shapes::for_lang(lang);
     // Pure delegation bodies (a single top-level statement, i.e. a thin
     // wrapper around one call) get no inline variant: expanding one folds the
     // helper back in, so freshly-extracted helpers' wrappers would re-match

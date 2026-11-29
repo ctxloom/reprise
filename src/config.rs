@@ -442,16 +442,11 @@ impl Default for ScanCfg {
 #[serde(default)]
 pub struct Thresholds {
     /// Post-normalization unit size floor — the single most important
-    /// precision knob (spec §5.1). Calibrated for the historical normalizer;
-    /// the IR path uses `min_unit_tokens_ir` (its trees are more compact).
+    /// precision knob (spec §5.1), for every language. 33 is the floor calibrated on the
+    /// compact canonical IR trees (`40 × 0.815`, the IR/grammar-tree compaction ratio);
+    /// TypeScript and Kotlin, which still lower through their per-language profiles, use the
+    /// same floor (D84). See `Config::min_unit_floor`.
     pub min_unit_tokens: u32,
-    /// Same floor for the `"ir"` normalizer. The IR canonical trees measured
-    /// ~18% more compact than the historical grammar trees, so a real clone
-    /// scores fewer tokens on the IR path and the shared 40 floor would filter
-    /// reportable IR units historical keeps (§8 flip blocker). Set to the
-    /// compaction-scaled value (40 × 0.815 ≈ 33): restores wild-net recall
-    /// parity at zero measured precision cost. See `Config::min_unit_floor`.
-    pub min_unit_tokens_ir: u32,
     pub min_seq_tokens: u32,
     /// Token floor for a subtree to enter `bag_set`. NOT a retrieval threshold: `bag_set`
     /// is not itself a candidate layer — it is a standalone bench-only helper
@@ -466,15 +461,11 @@ pub struct Thresholds {
     /// is accidental: MCP should own its own key, and this one should then go.
     pub candidate_sim: f64,
     pub hole_hash_min_cover: f64,
+    /// Near-tier offset-histogram vote floor, for every language: 4, calibrated on the compact
+    /// IR trees (`5 × 0.815`; wild w6 lands at exactly 4 shared aligned subtrees). A near-tier
+    /// pre-filter; AU's own divergence/hole gates still apply. See
+    /// `Config::histogram_min_votes`.
     pub histogram_min_votes: u32,
-    /// Same near-tier offset-histogram vote floor for the `"ir"` normalizer. The IR canonical
-    /// trees are ~18% more compact (see `min_unit_tokens_ir`), so the SAME small near-clone
-    /// offers proportionally fewer shared subtrees to vote a diagonal — the shared 5-vote bar
-    /// over-filters a real IR-path pair historical keeps (§8 flip blocker: wild w6 lands at
-    /// exactly 4 shared aligned subtrees). Set to the compaction-scaled value (5 × 0.815 ≈ 4):
-    /// restores wild-net recall parity at a negligible precision cost (a near-tier pre-filter;
-    /// AU's own divergence/hole gates still apply). See `Config::histogram_min_votes`.
-    pub histogram_min_votes_ir: u32,
     pub max_divergence: f64,
     pub max_holes: u32,
     pub fold_min_repeats: u32,
@@ -505,14 +496,12 @@ pub struct Thresholds {
 impl Default for Thresholds {
     fn default() -> Self {
         Thresholds {
-            min_unit_tokens: 40,
-            min_unit_tokens_ir: 33,
+            min_unit_tokens: 33,
             min_seq_tokens: 30,
             bag_min_subtree_tokens: 6,
             candidate_sim: 0.70,
             hole_hash_min_cover: 0.5,
-            histogram_min_votes: 5,
-            histogram_min_votes_ir: 4,
+            histogram_min_votes: 4,
             // Spec §9 guessed 0.15; set empirically per §7.4(c) — see
             // CALIBRATION.md (whole-expression AU holes on realistic
             // subtree-substitution clones land at ~0.17).
@@ -536,75 +525,18 @@ pub enum RetrieverKind {
     Landmark,
 }
 
-/// Which normalizer produces the canonical tree fed to matching (spec §5.2, D-IR-3).
-///
-/// A **bounded** selector: an unknown value fails at config-load deserialization (serde
-/// `unknown variant ...`), so a typo can never silently fall through to the
-/// historical path. The two known selectors are `Ir` (`"ir"`) — the `src/frontend` +
-/// `src/ir` canonical IR (D-IR-1a/D-IR-3, feature-complete across Rust/Python/Go; **the
-/// default** as of the §8 switchover) — and `Historical` (`"historical"`) — the
-/// per-language `src/lang` profiles, still fully supported and selectable.
-///
-/// The IR trees are ~18% more compact, which is why the size floor is per-normalizer:
-/// the IR path uses `[thresholds] min_unit_tokens_ir` (33, the compaction-scaled floor —
-/// see `Config::min_unit_floor`), recalibrated so IR-path recall reaches parity with
-/// historical without a precision cost. A language without an IR frontend (TS, Kotlin)
-/// falls back to the historical path even when `Ir` is selected (a per-language
-/// capability gate, §9 — see `unit::is_ir`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Normalizer {
-    #[default]
-    Ir,
-    Historical,
-}
-
-impl Normalizer {
-    /// The exact config string for this normalizer (`"ir"` / `"historical"`).
-    /// Load-bearing: `cache::key` feeds these bytes into the extraction cache key,
-    /// so they MUST stay byte-identical to the pre-enum String values or warm
-    /// caches would be invalidated.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Normalizer::Ir => "ir",
-            Normalizer::Historical => "historical",
-        }
-    }
-}
-
-impl std::str::FromStr for Normalizer {
-    type Err = String;
-
-    /// Parse a plain string (e.g. an env var) into a `Normalizer`, rejecting
-    /// unknowns — the same bounded set serde's `Deserialize` accepts.
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "ir" => Ok(Normalizer::Ir),
-            "historical" => Ok(Normalizer::Historical),
-            other => Err(format!(
-                "unknown normalizer {other:?} (expected one of: ir, historical)"
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct NormalizeCfg {
     /// Literals whose identity is structural (spec §5.2.5). String literals are
     /// compared by their inner content, numeric literals by their text.
     pub literal_keep: Vec<String>,
-    /// Which normalizer produces the canonical tree fed to matching. See [`Normalizer`]:
-    /// a bounded, load-validated selector — an unknown value (e.g. a typo `"irr"`) fails
-    /// at deserialize time rather than silently selecting the historical path.
-    pub normalizer: Normalizer,
 }
 
 impl Default for NormalizeCfg {
     fn default() -> Self {
         NormalizeCfg {
             literal_keep: vec!["0".into(), "1".into(), "-1".into(), "".into()],
-            normalizer: Normalizer::Ir,
         }
     }
 }
@@ -690,19 +622,6 @@ impl Config {
         }
     }
 
-    /// Effective post-normalization unit-size floor for the active normalizer.
-    /// The IR path (`normalizer = "ir"`) uses its own, lower floor because its
-    /// canonical trees are ~18% more compact than the historical grammar trees
-    /// (measured mean 84.9 vs 104.2 tokens/unit on the self+wild corpus), so the
-    /// SAME real clone scores fewer tokens on the IR path — e.g. serde's
-    /// `visit_str`/`visit_borrowed_str` near-clone is 61 tokens historical but 33
-    /// IR. A shared 40 floor would filter reportable IR units historical keeps
-    /// (the §8 switch-over recall blocker). Historical keeps 40, so the default
-    /// path is byte-for-byte unchanged. This is a report/filter parameter, NOT a
-    /// canonical-form input (it does not enter the fingerprint or cache key).
-    /// A non-IR language under `normalizer = "ir"` falls back to the historical
-    /// normalizer (§9), so its units are uncompacted and this floor is marginally
-    /// looser for them — an accepted edge of the capability-gap fallback.
     /// Effective inline caller-own floor (`[inline] min_caller_tokens`, default the unit floor).
     pub fn inline_caller_floor(&self) -> u32 {
         self.inline
@@ -710,33 +629,19 @@ impl Config {
             .unwrap_or_else(|| self.min_unit_floor())
     }
 
+    /// The post-normalization unit-size floor (`[thresholds] min_unit_tokens`). A
+    /// report/filter parameter, NOT a canonical-form input (it does not enter the
+    /// fingerprint or cache key).
     pub fn min_unit_floor(&self) -> u32 {
-        if self.normalize.normalizer == Normalizer::Ir {
-            self.thresholds.min_unit_tokens_ir
-        } else {
-            self.thresholds.min_unit_tokens
-        }
+        self.thresholds.min_unit_tokens
     }
 
-    /// Effective near-tier offset-histogram vote floor for the active normalizer. The IR path
-    /// (`normalizer = "ir"`) uses its own, lower floor because its canonical trees are ~18%
-    /// more compact than the historical grammar trees (see `min_unit_floor`): the SAME small
-    /// near-clone offers proportionally fewer shared subtrees (≥3 tokens) to vote a common
-    /// Δoffset diagonal, so the historical 5-vote bar rejects a real IR-path pair before AU —
-    /// e.g. flask's `max_content_length`/`max_form_memory_size` near-clone lands at exactly 4
-    /// shared aligned subtrees on the IR path (the §8 switch-over recall blocker), yet AU then
-    /// accepts it at divergence 0.06. Historical keeps 5, so the default path is unchanged.
-    /// This is a report/filter parameter — a near-tier pre-filter — NOT a canonical-form input
-    /// (it does not enter the fingerprint or cache key), and AU's divergence/hole gates still
-    /// bound precision. A non-IR language under `normalizer = "ir"` falls back to the historical
-    /// normalizer (§9), but this floor is matching-time (post-extraction), so its trees still
-    /// use the historical size — an accepted edge of the capability-gap fallback.
+    /// The near-tier offset-histogram vote floor (`[thresholds] histogram_min_votes`): a
+    /// matching-time pre-filter, NOT a canonical-form input; AU's divergence/hole gates still
+    /// bound precision. E.g. flask's `max_content_length`/`max_form_memory_size` near-clone
+    /// lands at exactly 4 shared aligned subtrees, and AU then accepts it at divergence 0.06.
     pub fn histogram_min_votes(&self) -> u32 {
-        if self.normalize.normalizer == Normalizer::Ir {
-            self.thresholds.histogram_min_votes_ir
-        } else {
-            self.thresholds.histogram_min_votes
-        }
+        self.thresholds.histogram_min_votes
     }
 
     /// Reject invalid enumerated values at load time with the full value list
@@ -761,17 +666,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Normalizer};
-
-    #[test]
-    fn rejects_unknown_normalizer_at_load() {
-        // A typo like `"irr"` must fail at DESERIALIZE (load) time — not load clean
-        // and silently select the historical path. `Normalizer` is a bounded enum,
-        // so serde errors with `unknown variant`, naming the bad value.
-        let toml = "[normalize]\nnormalizer = \"irr\"\n";
-        let err = toml::from_str::<Config>(toml).unwrap_err().to_string();
-        assert!(err.contains("irr"), "error names the bad value: {err}");
-    }
+    use super::Config;
 
     #[test]
     fn inline_scc_and_budget_defaults_are_pinned() {
@@ -787,24 +682,11 @@ mod tests {
     }
 
     #[test]
-    fn accepts_both_known_normalizers_at_load() {
-        // Both bounded values deserialize to the right variant.
-        for (v, want) in [
-            ("ir", Normalizer::Ir),
-            ("historical", Normalizer::Historical),
-        ] {
-            let toml = format!("[normalize]\nnormalizer = \"{v}\"\n");
-            let cfg: Config = toml::from_str(&toml).unwrap();
-            assert_eq!(cfg.normalize.normalizer, want, "normalizer={v}");
-            assert!(cfg.validate().is_ok(), "should accept normalizer={v}");
-        }
-    }
-
-    #[test]
-    fn normalizer_default_is_ir_and_round_trips_as_str() {
-        assert_eq!(Config::default().normalize.normalizer, Normalizer::Ir);
-        assert_eq!(Normalizer::Ir.as_str(), "ir");
-        assert_eq!(Normalizer::Historical.as_str(), "historical");
+    fn floors_are_the_ir_calibrated_values() {
+        // D84: one floor per knob, for every language, at the IR-calibrated values.
+        let cfg = Config::default();
+        assert_eq!(cfg.min_unit_floor(), 33);
+        assert_eq!(cfg.histogram_min_votes(), 4);
     }
 
     #[test]

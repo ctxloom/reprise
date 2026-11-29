@@ -93,12 +93,10 @@ pub fn find_similar_json(path: &str, snippet: &str, lang: &str) -> anyhow::Resul
                 )
             })?;
 
-    let ir = cfg.normalize.normalizer == reprise::config::Normalizer::Ir
-        && reprise::frontend::has_ir_frontend(lang);
-    // The historical `LanguageProfile` is anti_unify's structural oracle ONLY on the historical
-    // path; the IR path answers those predicates from canonical-IR kinds. Bind a profile solely
-    // when `!ir`, so the IR case never touches `LanguageProfile` (the profile call vanishes for
-    // it); a `historical`/TS/Kotlin scan still supplies it.
+    let ir = reprise::frontend::has_ir_frontend(lang);
+    // The historical `LanguageProfile` is anti_unify's structural oracle ONLY for a language
+    // without an IR frontend (TypeScript, Kotlin); the IR path answers those predicates from
+    // canonical-IR kinds, so it never touches `LanguageProfile`.
     let profile = (!ir).then(|| lang.profile());
     let mut matches: Vec<SimMatch> = Vec::new();
     for u in &corpus.units {

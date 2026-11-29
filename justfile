@@ -62,23 +62,11 @@ lint:
 fmt:
     cargo fmt
 
-# Mutation-recall benchmark (spec §7.1) — the Phase-1/2 gate metric. Runs on the
-# IR normalizer, the default since the §8 switchover.
+# Mutation-recall benchmark (spec §7.1) — the Phase-1/2/3 gate metric, with a
+# per-language breakdown: Rust, Python, Go and C seeds lower to the IR, TypeScript
+# and Kotlin seeds through their historical profiles.
 bench-mutations:
     cargo test --test mutation_recall -- --nocapture
-
-# Same benchmark, IR normalizer pinned explicitly (`[normalize] normalizer =
-# "ir"`). Redundant with `bench-mutations` now that IR is the default, but kept
-# as an explicit, self-documenting gate. The bench reads REPRISE_NORMALIZER to
-# select the normalizer, so IR-path mutation recall is measured repeatably.
-bench-mutations-ir:
-    REPRISE_NORMALIZER=ir cargo test --test mutation_recall -- --nocapture
-
-# Same benchmark on the still-supported historical normalizer path
-# (`[normalize] normalizer = "historical"`) — keeps the historical path gated now
-# that it is no longer the default, so its recall can't silently regress.
-bench-mutations-historical:
-    REPRISE_NORMALIZER=historical cargo test --test mutation_recall -- --nocapture
 
 # Retrieval bake-off (docs/substantiality-metric.md §0.4): races the REAL
 # `matchtree::Retriever` seam — the shipping landmark retriever over

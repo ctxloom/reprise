@@ -86,7 +86,10 @@ pub const GRAMMAR_VERSIONS: &[&str] = &[
 /// v11: units carry a `UnitRole` (production / test body / test support) in place of a test
 /// flag, and Rust classifies by harness attribute, `cfg(test)` scope and `.test.rs` file name;
 /// Rust macro token trees keep their operator tokens (`assert!(!x)` ≠ `assert!(x)`).
-pub const EXTRACTION_VERSION: u32 = 11;
+/// v12: the `normalize.normalizer` setting is gone (Rust, Python, Go and C always lower to the
+/// IR; TypeScript and Kotlin through their profiles), so the key drops the normalizer bytes;
+/// the inliner's call-site projection reads Kotlin's body block (D84).
+pub const EXTRACTION_VERSION: u32 = 12;
 
 /// Cache key for one source file (D8: the version-keying IS the filename).
 pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
@@ -103,15 +106,8 @@ pub fn key(rel_path: &str, content: &str, cfg: &Config) -> u128 {
         buf.extend_from_slice(v.as_bytes());
         buf.push(0);
     }
-    // Extraction-relevant config: anything that changes FileUnits content.
-    // The normalizer selector (D-IR-3) picks an entirely different canonical form, so it
-    // MUST key the cache — else a warm "historical" cache would serve an "ir" scan (and
-    // vice-versa). The IR vocabulary version rides along so a canonical-form change busts it.
-    // `.as_str()` yields exactly "ir"/"historical" — the same bytes the pre-enum
-    // String field fed here, so this refactor keeps the key byte-identical per
-    // normalizer (warm caches are NOT invalidated).
-    buf.extend_from_slice(cfg.normalize.normalizer.as_str().as_bytes());
-    buf.push(1);
+    // Extraction-relevant config: anything that changes FileUnits content. The IR
+    // vocabulary version rides along so a canonical-form change busts it.
     buf.extend_from_slice(&crate::ir::kind::SCHEME_VERSION.to_le_bytes());
     for lit in &cfg.normalize.literal_keep {
         buf.extend_from_slice(lit.as_bytes());
@@ -316,7 +312,7 @@ pub fn store(
 #[cfg(test)]
 mod tests {
     use super::{key, load, store};
-    use crate::config::{Config, Normalizer};
+    use crate::config::Config;
 
     /// Interning WP end-to-end: `store` (real per-scan interner) → `load` (a FRESH
     /// per-scan interner, simulating a new process reusing a warm cache) through the
@@ -392,43 +388,5 @@ mod tests {
         assert!(super::is_generation_name("g0123456789abcdef"));
         assert!(!super::is_generation_name("g0123"));
         assert!(!super::is_generation_name("keep0123456789ab"));
-    }
-
-    #[test]
-    fn key_distinguishes_the_normalizer_selector() {
-        // Same file, different normalizer ⇒ different canonical form ⇒ different key,
-        // so a warm "historical" cache can never serve an "ir" scan (or vice-versa).
-        let src = "fn f(a: i32) -> i32 { a + 1 }";
-        let mut hist = Config::default();
-        hist.normalize.normalizer = Normalizer::Historical;
-        let mut ir = Config::default();
-        ir.normalize.normalizer = Normalizer::Ir;
-        assert_ne!(key("f.rs", src, &hist), key("f.rs", src, &ir));
-        // ...and identical config still keys identically (a warm cache actually hits).
-        assert_eq!(key("f.rs", src, &ir), key("f.rs", src, &ir));
-    }
-
-    #[test]
-    fn key_is_byte_identical_to_the_pre_enum_string_bytes() {
-        // The `Normalizer` refactor must NOT invalidate warm caches: `as_str()` must feed
-        // the exact bytes the old `String` field did ("ir"/"historical"). Reconstruct the
-        // key with the raw string bytes and assert equality against the live key.
-        let src = "fn f(a: i32) -> i32 { a + 1 }";
-        for (norm, s) in [
-            (Normalizer::Ir, "ir"),
-            (Normalizer::Historical, "historical"),
-        ] {
-            let mut cfg = Config::default();
-            cfg.normalize.normalizer = norm;
-            assert_eq!(
-                norm.as_str(),
-                s,
-                "as_str must match the historical String value"
-            );
-            // The live key uses `norm.as_str().as_bytes()`; `s` is the literal old value.
-            assert_eq!(norm.as_str().as_bytes(), s.as_bytes());
-            // And a warm re-key with the same normalizer still hits.
-            assert_eq!(key("f.rs", src, &cfg), key("f.rs", src, &cfg));
-        }
     }
 }

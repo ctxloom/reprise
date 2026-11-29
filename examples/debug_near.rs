@@ -1,7 +1,7 @@
 //! Dev utility: explain why a pair of units does or doesn't converge.
 //! Usage: cargo run --example debug_near -- a.py b.py
 
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use reprise::fingerprint::{self, HashMode};
 use reprise::lang::Lang;
 
@@ -69,7 +69,7 @@ fn main() {
         shared,
         shared as f64 / union as f64,
     );
-    let ir = cfg.normalize.normalizer == Normalizer::Ir && reprise::frontend::has_ir_frontend(lang);
+    let ir = reprise::frontend::has_ir_frontend(lang);
     let profile = (!ir).then(|| lang.profile());
     let outcome = reprise::au::anti_unify(
         ua.tree.expect_resident(),

@@ -58,8 +58,7 @@ fn assert_sound_and_stable(
         reprise::unit::units_from_source_with_interner(a, lang, &cfg, &label_interner).remove(0);
     let ub =
         reprise::unit::units_from_source_with_interner(b, lang, &cfg, &label_interner).remove(0);
-    let ir = cfg.normalize.normalizer == reprise::config::Normalizer::Ir
-        && reprise::frontend::has_ir_frontend(lang);
+    let ir = reprise::frontend::has_ir_frontend(lang);
     // A profile is required only on the historical path; the IR path passes `None`.
     let profile = (!ir).then(|| lang.profile());
 

@@ -18,7 +18,6 @@
 //! `group::exact_features`. This module
 //! composes those functions; it reimplements nothing.
 
-use crate::config::Config;
 use crate::lang::Lang;
 use crate::tree::NormNode;
 use std::collections::BTreeMap;
@@ -80,7 +79,6 @@ impl SeqSlot {
 pub fn compute(
     tree: &NormNode,
     lang: Lang,
-    cfg: &Config,
     plain: bool,
     li: &crate::intern::LabelInterner,
 ) -> UnitDigest {
@@ -93,7 +91,7 @@ pub fn compute(
         } else {
             SeqSlot::Absent
         },
-        api_elems: plain.then(|| crate::api::call_elems(tree, lang, cfg, li)),
+        api_elems: plain.then(|| crate::api::call_elems(tree, lang, li)),
         exact_features: plain.then(|| crate::group::exact_features(tree)),
     }
 }

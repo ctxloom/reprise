@@ -5,7 +5,7 @@
 use reprise::lang::Lang;
 
 mod common;
-use common::{assert_no_orphan_continue, fp, fp_ir};
+use common::fp;
 
 // ---------- Type-1: whitespace + comments ----------
 
@@ -223,8 +223,8 @@ fn drain(n: i64) -> i64 {
         "while (guard-first) must stay distinct from the do-while loop (guard-last, historical)"
     );
     assert_ne!(
-        fp_ir(while_top, Lang::Rust),
-        fp_ir(loop_bottom, Lang::Rust),
+        fp(while_top, Lang::Rust),
+        fp(loop_bottom, Lang::Rust),
         "while (guard-first) must stay distinct from the do-while loop (guard-last, IR default)"
     );
 }
@@ -251,8 +251,8 @@ const RUST_FOREACH: &str =
 fn rust_while_index_converges_with_foreach_ir() {
     let while_index = "fn total(xs: &[i64]) -> i64 { let mut acc = 0; let mut i = 0; while i < xs.len() { acc += xs[i]; i += 1; } acc }";
     assert_eq!(
-        fp_ir(while_index, Lang::Rust),
-        fp_ir(RUST_FOREACH, Lang::Rust),
+        fp(while_index, Lang::Rust),
+        fp(RUST_FOREACH, Lang::Rust),
         "Rust while-index loop must converge with the foreach form",
     );
 }
@@ -261,8 +261,8 @@ fn rust_while_index_converges_with_foreach_ir() {
 fn rust_range_index_converges_with_foreach_ir() {
     let range = "fn total(xs: &[i64]) -> i64 { let mut acc = 0; for i in 0..xs.len() { acc += xs[i]; } acc }";
     assert_eq!(
-        fp_ir(range, Lang::Rust),
-        fp_ir(RUST_FOREACH, Lang::Rust),
+        fp(range, Lang::Rust),
+        fp(RUST_FOREACH, Lang::Rust),
         "Rust range-index loop must converge with the foreach form",
     );
 }
@@ -277,8 +277,8 @@ fn go_counter_loop_converges_with_rust_foreach_ir() {
     let rust_foreach =
         "fn total(xs: &[i64]) -> i64 { let mut acc = 0; for x in xs { acc += x; } return acc; }";
     assert_eq!(
-        fp_ir(go_counter, Lang::Go),
-        fp_ir(rust_foreach, Lang::Rust),
+        fp(go_counter, Lang::Go),
+        fp(rust_foreach, Lang::Rust),
         "Go counter loop must converge cross-language with the Rust foreach",
     );
 }
@@ -291,18 +291,18 @@ fn rust_while_index_near_misses_stay_distinct_ir() {
     let stride = "fn total(xs: &[i64]) -> i64 { let mut acc = 0; let mut i = 0; while i < xs.len() { acc += xs[i]; i += 2; } acc }";
     let use_index = "fn total(xs: &[i64]) -> i64 { let mut acc = 0; let mut i = 0; while i < xs.len() { acc += xs[i] + (i as i64); i += 1; } acc }";
     assert_ne!(
-        fp_ir(mutated, Lang::Rust),
-        fp_ir(RUST_FOREACH, Lang::Rust),
+        fp(mutated, Lang::Rust),
+        fp(RUST_FOREACH, Lang::Rust),
         "mutated index",
     );
     assert_ne!(
-        fp_ir(stride, Lang::Rust),
-        fp_ir(RUST_FOREACH, Lang::Rust),
+        fp(stride, Lang::Rust),
+        fp(RUST_FOREACH, Lang::Rust),
         "non-unit stride",
     );
     assert_ne!(
-        fp_ir(use_index, Lang::Rust),
-        fp_ir(RUST_FOREACH, Lang::Rust),
+        fp(use_index, Lang::Rust),
+        fp(RUST_FOREACH, Lang::Rust),
         "index used for its own sake",
     );
 }
@@ -347,18 +347,18 @@ fn self_referential_assignment_converges_cross_language_ir() {
     let rust_explicit = "fn f(mut i: i64) -> i64 { i = i + 1; return i; }";
     let rust_aug = "fn f(mut i: i64) -> i64 { i += 1; return i; }";
 
-    let target = fp_ir(py_explicit, Lang::Python);
+    let target = fp(py_explicit, Lang::Python);
     // Within Python: explicit self-assign ≡ aug-assign.
     assert_eq!(
-        fp_ir(py_aug, Lang::Python),
+        fp(py_aug, Lang::Python),
         target,
         "python i += 1 vs i = i + 1"
     );
     // Cross-language: Go and Rust, both spellings, all converge to the same fingerprint.
-    assert_eq!(fp_ir(go_explicit, Lang::Go), target, "go i = i + 1");
-    assert_eq!(fp_ir(go_aug, Lang::Go), target, "go i += 1");
-    assert_eq!(fp_ir(rust_explicit, Lang::Rust), target, "rust i = i + 1");
-    assert_eq!(fp_ir(rust_aug, Lang::Rust), target, "rust i += 1");
+    assert_eq!(fp(go_explicit, Lang::Go), target, "go i = i + 1");
+    assert_eq!(fp(go_aug, Lang::Go), target, "go i += 1");
+    assert_eq!(fp(rust_explicit, Lang::Rust), target, "rust i = i + 1");
+    assert_eq!(fp(rust_aug, Lang::Rust), target, "rust i += 1");
 }
 
 #[test]
@@ -370,10 +370,10 @@ fn accumulator_idiom_converges_cross_language_ir() {
     let go = "package main\nfunc f(total int64, x int64) int64 {\n\ttotal = total + x\n\treturn total\n}\n";
     let rust = "fn f(mut total: i64, x: i64) -> i64 { total = total + x; return total; }";
 
-    let t = fp_ir(py, Lang::Python);
-    assert_eq!(fp_ir(py_aug, Lang::Python), t, "python total += x");
-    assert_eq!(fp_ir(go, Lang::Go), t, "go accumulator");
-    assert_eq!(fp_ir(rust, Lang::Rust), t, "rust accumulator");
+    let t = fp(py, Lang::Python);
+    assert_eq!(fp(py_aug, Lang::Python), t, "python total += x");
+    assert_eq!(fp(go, Lang::Go), t, "go accumulator");
+    assert_eq!(fp(rust, Lang::Rust), t, "rust accumulator");
 }
 
 #[test]
@@ -383,8 +383,8 @@ fn fresh_binding_stays_distinct_from_mutation_ir() {
     let fresh = "def f():\n    x = 5\n    return x\n";
     let mutation = "def f(i):\n    i = i + 1\n    return i\n";
     assert_ne!(
-        fp_ir(fresh, Lang::Python),
-        fp_ir(mutation, Lang::Python),
+        fp(fresh, Lang::Python),
+        fp(mutation, Lang::Python),
         "a fresh binding must not converge with a self-referential mutation",
     );
 }
@@ -402,16 +402,16 @@ fn independent_multi_assign_converges_with_two_adjacent_assigns_ir() {
     let py_parallel = "def f(x, y):\n    x, y = x + 1, y * 2\n    return x\n";
     let py_adjacent = "def f(x, y):\n    x = x + 1\n    y = y * 2\n    return x\n";
     assert_eq!(
-        fp_ir(py_parallel, Lang::Python),
-        fp_ir(py_adjacent, Lang::Python),
+        fp(py_parallel, Lang::Python),
+        fp(py_adjacent, Lang::Python),
         "independent `x, y = x+1, y*2` must be identical to `x = x+1; y = y*2`",
     );
     // Same in Rust (tuple assignment `(x, y) = (x+1, y*2)`).
     let rs_parallel = "fn f(mut x: i64, mut y: i64) -> i64 { (x, y) = (x + 1, y * 2); return x; }";
     let rs_adjacent = "fn f(mut x: i64, mut y: i64) -> i64 { x = x + 1; y = y * 2; return x; }";
     assert_eq!(
-        fp_ir(rs_parallel, Lang::Rust),
-        fp_ir(rs_adjacent, Lang::Rust),
+        fp(rs_parallel, Lang::Rust),
+        fp(rs_adjacent, Lang::Rust),
         "Rust independent tuple assign must equal the two adjacent assigns",
     );
 }
@@ -423,9 +423,9 @@ fn coupled_multi_assign_converges_cross_language_ir() {
     let py = "def f(a, b):\n    a, b = b, a % b\n    return a\n";
     let go = "package main\nfunc f(a int64, b int64) int64 {\n\ta, b = b, a%b\n\treturn a\n}\n";
     let rs = "fn f(mut a: i64, mut b: i64) -> i64 { (a, b) = (b, a % b); return a; }";
-    let t = fp_ir(py, Lang::Python);
-    assert_eq!(fp_ir(go, Lang::Go), t, "go coupled multi-assign");
-    assert_eq!(fp_ir(rs, Lang::Rust), t, "rust coupled multi-assign");
+    let t = fp(py, Lang::Python);
+    assert_eq!(fp(go, Lang::Go), t, "go coupled multi-assign");
+    assert_eq!(fp(rs, Lang::Rust), t, "rust coupled multi-assign");
 }
 
 #[test]
@@ -436,15 +436,15 @@ fn gcd_multi_assign_converges_with_tail_recursion_ir() {
     let py_iter = "def gcd(a, b):\n    while b != 0:\n        a, b = b, a % b\n    return a\n";
     let py_tail = "def gcd(a, b):\n    if b == 0:\n        return a\n    return gcd(b, a % b)\n";
     assert_eq!(
-        fp_ir(py_iter, Lang::Python),
-        fp_ir(py_tail, Lang::Python),
+        fp(py_iter, Lang::Python),
+        fp(py_tail, Lang::Python),
         "Python iterative gcd must converge with tail-rec gcd on the IR path",
     );
     let go_iter = "package main\nfunc gcd(a int, b int) int {\n\tfor b != 0 {\n\t\ta, b = b, a%b\n\t}\n\treturn a\n}\n";
     let go_tail = "package main\nfunc gcd(a int, b int) int {\n\tif b == 0 {\n\t\treturn a\n\t}\n\treturn gcd(b, a%b)\n}\n";
     assert_eq!(
-        fp_ir(go_iter, Lang::Go),
-        fp_ir(go_tail, Lang::Go),
+        fp(go_iter, Lang::Go),
+        fp(go_tail, Lang::Go),
         "Go iterative gcd must converge with tail-rec gcd on the IR path",
     );
 }
@@ -456,8 +456,8 @@ fn sequential_assigns_stay_distinct_from_parallel_ir() {
     let sequential = "def f(a, b):\n    a = b\n    b = a % b\n    return a\n";
     let parallel = "def f(a, b):\n    a, b = b, a % b\n    return a\n";
     assert_ne!(
-        fp_ir(sequential, Lang::Python),
-        fp_ir(parallel, Lang::Python),
+        fp(sequential, Lang::Python),
+        fp(parallel, Lang::Python),
         "sequential `a=b; b=a%b` must stay distinct from parallel `a, b = b, a%b`",
     );
 }
@@ -469,8 +469,8 @@ fn independent_decomposition_does_not_collide_with_unrelated_pair_ir() {
     let a = "def f(x, y):\n    x, y = x + 1, y * 2\n    return x\n";
     let b = "def f(x, y):\n    x = y + 1\n    y = x * 2\n    return x\n";
     assert_ne!(
-        fp_ir(a, Lang::Python),
-        fp_ir(b, Lang::Python),
+        fp(a, Lang::Python),
+        fp(b, Lang::Python),
         "an independent decomposition must not collide with an unrelated assign pair",
     );
 }
@@ -485,8 +485,8 @@ fn swap_with_mt_named_source_var_decomposes_correctly_ir() {
     let ordinary = "def f(a, b):\n    a, b = b, a\n    return a\n";
     let collides = "def f(a, __mt0):\n    a, __mt0 = __mt0, a\n    return a\n";
     assert_eq!(
-        fp_ir(collides, Lang::Python),
-        fp_ir(ordinary, Lang::Python),
+        fp(collides, Lang::Python),
+        fp(ordinary, Lang::Python),
         "a swap whose var is named `__mt0` must decompose like any other two-var swap",
     );
 }
@@ -505,8 +505,8 @@ fn rust_implicit_tail_return_converges_with_explicit_ir() {
     let explicit =
         "fn f(xs: &[i64], a: i64) -> i64 { let mut s = 0; for x in xs { s += x; } return s + a; }";
     assert_eq!(
-        fp_ir(implicit, Lang::Rust),
-        fp_ir(explicit, Lang::Rust),
+        fp(implicit, Lang::Rust),
+        fp(explicit, Lang::Rust),
         "an implicit tail expression must converge with the explicit return",
     );
 }
@@ -519,15 +519,15 @@ fn rust_tail_branch_arms_converge_with_early_returns_ir() {
     let explicit_if =
         "fn f(c: bool, a: i64, b: i64) -> i64 { if c { return a; } else { return b; } }";
     assert_eq!(
-        fp_ir(implicit_if, Lang::Rust),
-        fp_ir(explicit_if, Lang::Rust),
+        fp(implicit_if, Lang::Rust),
+        fp(explicit_if, Lang::Rust),
         "tail if arms must converge with per-arm early returns",
     );
     let implicit_match = "fn f(n: i64) -> i64 { match n { 0 => g(), _ => h() } }";
     let explicit_match = "fn f(n: i64) -> i64 { match n { 0 => return g(), _ => return h() } }";
     assert_eq!(
-        fp_ir(implicit_match, Lang::Rust),
-        fp_ir(explicit_match, Lang::Rust),
+        fp(implicit_match, Lang::Rust),
+        fp(explicit_match, Lang::Rust),
         "tail match arms must converge with per-arm early returns",
     );
 }
@@ -540,8 +540,8 @@ fn rust_tail_expression_stays_distinct_from_statement_ir() {
     let statement = "fn f() { g(); }";
     let tail = "fn f() -> i64 { g() }";
     assert_ne!(
-        fp_ir(statement, Lang::Rust),
-        fp_ir(tail, Lang::Rust),
+        fp(statement, Lang::Rust),
+        fp(tail, Lang::Rust),
         "a `;`-terminated statement must not converge with a tail return",
     );
 }
@@ -558,15 +558,15 @@ fn nested_index_loop_does_not_retarget_inner_loop_ir() {
         "fn f(xs: &[i64], ys: &[i64]) { for i in 0..xs.len() { for y in ys { g(xs[i], y); } } }";
     let both_xs = "fn f(xs: &[i64], ys: &[i64]) { for x in xs { for y in xs { g(x, y); } } }";
     assert_ne!(
-        fp_ir(outer_index, Lang::Rust),
-        fp_ir(both_xs, Lang::Rust),
+        fp(outer_index, Lang::Rust),
+        fp(both_xs, Lang::Rust),
         "the inner loop must keep iterating ys, not be retargeted to xs",
     );
     // And it DOES converge with the proper foreach (outer→xs, inner untouched over ys).
     let proper = "fn f(xs: &[i64], ys: &[i64]) { for x in xs { for y in ys { g(x, y); } } }";
     assert_eq!(
-        fp_ir(outer_index, Lang::Rust),
-        fp_ir(proper, Lang::Rust),
+        fp(outer_index, Lang::Rust),
+        fp(proper, Lang::Rust),
         "the outer index loop must converge with the proper nested foreach",
     );
 }
@@ -603,8 +603,8 @@ fn arity_mismatch_tail_call_is_not_lowered_ir() {
     let recursive = "fn f(a: i64, b: i64) -> i64 { if a > 10 { return a; } return f(a + 1); }";
     let infinite = "fn f(a: i64, b: i64) -> i64 { loop { if a > 10 { return a; } } }";
     assert_ne!(
-        fp_ir(recursive, Lang::Rust),
-        fp_ir(infinite, Lang::Rust),
+        fp(recursive, Lang::Rust),
+        fp(infinite, Lang::Rust),
         "an arity-mismatch tail call must not collapse to an infinite loop",
     );
 }
@@ -617,8 +617,8 @@ fn non_breaking_counter_guard_stays_distinct_ir() {
     let non_breaking = "fn f(xs: &[i64]) { let mut i = 0; loop { if !(i < xs.len()) { log_overflow(); } g(xs[i]); i += 1; } }";
     let foreach = "fn f(xs: &[i64]) { for x in xs { g(x); } }";
     assert_ne!(
-        fp_ir(non_breaking, Lang::Rust),
-        fp_ir(foreach, Lang::Rust),
+        fp(non_breaking, Lang::Rust),
+        fp(foreach, Lang::Rust),
         "a non-breaking guard loop must not collapse to a foreach",
     );
 }
@@ -654,8 +654,8 @@ fn python_nested_conjunction_guard_merges_with_flat_and_ir() {
     let nested = "def f(a, b, c):\n    if a and c:\n        if b:\n            g()\n";
     let flat = "def f(a, b, c):\n    if a and c and b:\n        g()\n";
     assert_eq!(
-        fp_ir(nested, Lang::Python),
-        fp_ir(flat, Lang::Python),
+        fp(nested, Lang::Python),
+        fp(flat, Lang::Python),
         "a merged Python guard nest must converge with the flat conjunction",
     );
 }
@@ -669,8 +669,8 @@ fn python_pure_atomic_guard_merges_with_flat_and_ir() {
     let nested = "def f(a, b):\n    if a:\n        if b:\n            g()\n";
     let flat = "def f(a, b):\n    if a and b:\n        g()\n";
     assert_eq!(
-        fp_ir(nested, Lang::Python),
-        fp_ir(flat, Lang::Python),
+        fp(nested, Lang::Python),
+        fp(flat, Lang::Python),
         "a merged pure-atomic Python guard nest must converge with the flat `and`",
     );
     // No regression for Rust: a pure-atomic Rust nest still merges with the `&&` token, so it
@@ -678,17 +678,8 @@ fn python_pure_atomic_guard_merges_with_flat_and_ir() {
     let rs_nested = "fn f(a: bool, b: bool) { if a { if b { g(); } } }";
     let rs_flat = "fn f(a: bool, b: bool) { if a && b { g(); } }";
     assert_eq!(
-        fp_ir(rs_nested, Lang::Rust),
-        fp_ir(rs_flat, Lang::Rust),
+        fp(rs_nested, Lang::Rust),
+        fp(rs_flat, Lang::Rust),
         "a merged pure-atomic Rust guard nest must converge with the flat `&&`",
     );
-}
-
-#[test]
-fn python_nested_def_self_call_is_not_a_tail_site() {
-    // `return f(n - 1)` inside the nested `def g` is g's tail, not `f`'s. Recursion
-    // lowering must not rewrite it into `n = n - 1; continue` — that emits a `continue`
-    // with no enclosing loop. The unit safely bails out of lowering instead.
-    let src = "def f(n):\n    if n <= 0:\n        return 0\n    def g():\n        return f(n - 1)\n    return f(n - 1)\n";
-    assert_no_orphan_continue(src, Lang::Python);
 }

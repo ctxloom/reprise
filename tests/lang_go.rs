@@ -6,7 +6,7 @@
 use reprise::lang::Lang;
 
 mod common;
-use common::{fp, fp_ir, is_test_unit, pair_tier};
+use common::{fp, is_test_unit, pair_tier};
 
 // ---------- t1: comments + whitespace ----------
 
@@ -49,8 +49,8 @@ fn go_while_form_stays_distinct_from_do_while() {
         "top-guard `for cond` must stay distinct from bottom-guard do-while (historical)"
     );
     assert_ne!(
-        fp_ir(top, Lang::Go),
-        fp_ir(bottom, Lang::Go),
+        fp(top, Lang::Go),
+        fp(bottom, Lang::Go),
         "top-guard `for cond` must stay distinct from bottom-guard do-while (IR default)"
     );
 }
@@ -64,7 +64,7 @@ fn go_for_true_converges_with_bare_infinite_loop_ir() {
     let a =
         "package main\nfunc spin() int {\n\ts := 0\n\tfor true {\n\t\ts += 1\n\t}\n\treturn s\n}\n";
     let b = "package main\nfunc spin() int {\n\ts := 0\n\tfor {\n\t\ts += 1\n\t}\n\treturn s\n}\n";
-    assert_eq!(fp_ir(a, Lang::Go), fp_ir(b, Lang::Go));
+    assert_eq!(fp(a, Lang::Go), fp(b, Lang::Go));
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn go_for_condition_stays_distinct_from_bare_infinite_loop_ir() {
     let a = "package main\nfunc spin(k int) int {\n\ts := 0\n\tfor k > 0 {\n\t\ts += 1\n\t}\n\treturn s\n}\n";
     let b =
         "package main\nfunc spin(k int) int {\n\ts := 0\n\tfor {\n\t\ts += 1\n\t}\n\treturn s\n}\n";
-    assert_ne!(fp_ir(a, Lang::Go), fp_ir(b, Lang::Go));
+    assert_ne!(fp(a, Lang::Go), fp(b, Lang::Go));
 }
 
 // ---------- three-clause for ↔ while+init ----------
@@ -96,16 +96,6 @@ fn go_index_loop_converges_with_range() {
 }
 
 #[test]
-fn go_index_loop_converges_with_range_ir() {
-    // Same contract under the IR normalizer (now the default, §8): the block-level C-style
-    // counter loop and the idiomatic blank-index `range` both rewrite to the one canonical
-    // iteration-protocol foreach form (spec §5.2.2).
-    let a = "package main\nfunc total(xs []int) int {\n\tacc := 0\n\tfor i := 0; i < len(xs); i++ {\n\t\tacc += xs[i]\n\t}\n\treturn acc\n}\n";
-    let b = "package main\nfunc total(xs []int) int {\n\tacc := 0\n\tfor _, x := range xs {\n\t\tacc += x\n\t}\n\treturn acc\n}\n";
-    assert_eq!(fp_ir(a, Lang::Go), fp_ir(b, Lang::Go));
-}
-
-#[test]
 fn go_counter_loop_near_misses_stay_distinct_ir() {
     // Precision: shapes that are NOT a clean index-iteration must NOT collapse to the foreach.
     let foreach = "package main\nfunc total(xs []int) int {\n\tacc := 0\n\tfor _, x := range xs {\n\t\tacc += x\n\t}\n\treturn acc\n}\n";
@@ -115,17 +105,9 @@ fn go_counter_loop_near_misses_stay_distinct_ir() {
     let use_index = "package main\nfunc total(xs []int) int {\n\tacc := 0\n\tfor i := 0; i < len(xs); i++ {\n\t\tacc += xs[i] + i\n\t}\n\treturn acc\n}\n";
     // A different collection is indexed.
     let other = "package main\nfunc total(xs []int, ys []int) int {\n\tacc := 0\n\tfor i := 0; i < len(xs); i++ {\n\t\tacc += ys[i]\n\t}\n\treturn acc\n}\n";
-    assert_ne!(fp_ir(foreach, Lang::Go), fp_ir(stride, Lang::Go), "stride");
-    assert_ne!(
-        fp_ir(foreach, Lang::Go),
-        fp_ir(use_index, Lang::Go),
-        "index used"
-    );
-    assert_ne!(
-        fp_ir(foreach, Lang::Go),
-        fp_ir(other, Lang::Go),
-        "other coll"
-    );
+    assert_ne!(fp(foreach, Lang::Go), fp(stride, Lang::Go), "stride");
+    assert_ne!(fp(foreach, Lang::Go), fp(use_index, Lang::Go), "index used");
+    assert_ne!(fp(foreach, Lang::Go), fp(other, Lang::Go), "other coll");
 }
 
 // ---------- recursion ↔ iteration (spec §5.2.2 Rev 5) ----------
@@ -149,8 +131,8 @@ fn go_tail_recursion_converges_with_iteration_ir() {
     // equal): the tail-rec form lowers to the same parallel `Assign` the iterative form has,
     // and both decompose to the same temped single-assign sequence.
     assert_eq!(
-        fp_ir(GO_ITER, Lang::Go),
-        fp_ir(GO_TAIL, Lang::Go),
+        fp(GO_ITER, Lang::Go),
+        fp(GO_TAIL, Lang::Go),
         "Go tail recursion must converge with iteration on the IR path",
     );
 }

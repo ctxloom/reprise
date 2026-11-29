@@ -1,7 +1,6 @@
 //! Python frontend: tree-sitter `function_definition` CST → canonical IR. A *mapping*
 //! only — every synthesis and recursion helper is shared in [`super`], identical to the
-//! Rust frontend's. Contrast the historical `src/lang/python.rs` (the full per-grammar
-//! normalizer): this is a small fraction of it, and it re-implements *nothing*.
+//! Rust frontend's. It re-implements *nothing*.
 
 use super::Lowering as L;
 use super::{

@@ -11,6 +11,19 @@ deviation from the spec is in [`DECISIONS.md`](DECISIONS.md).
 The initial implementation, built in four phases against the Rev 9 spec
 (`docs/PLAN.md`). Not yet published to crates.io (license pending — DECISIONS.md D33).
 
+### Normalizers
+- **One normalizer per language, not a setting (D84).** `[normalize] normalizer` and the
+  `historical` normalizer for Rust, Python and Go are gone: Rust, Python, Go and C always lower
+  to the canonical IR, and TypeScript and Kotlin through their per-language profiles. The
+  `min_unit_tokens_ir` / `histogram_min_votes_ir` twins are gone too: `min_unit_tokens` (33)
+  and `histogram_min_votes` (4) carry the IR-calibrated values, for every language.
+  `EXTRACTION_VERSION` 12. `just bench-mutations-ir` and `-historical` are gone.
+- **The inliner fires for TypeScript and Kotlin (D84).** It inlined nothing in either: the TS
+  body is a `statement_block`, and Kotlin calls carry no `function` field and its functions no
+  `body` field. Statement-site helpers and mutual recursion now inline in both, scored
+  source-present per D72. The Kotlin api-profile tier, which read the same callee, now forms
+  signatures.
+
 ### Precision — measured against 604 hand-labelled findings
 - **Source-present scoring for `inline-assisted` (D72).** Code the inliner splices in
   may align two members but scores nothing: a group's `token_count` is its

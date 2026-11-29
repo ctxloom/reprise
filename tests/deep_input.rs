@@ -12,7 +12,7 @@
 //! extraction on a thread with rayon's default 2 MiB worker stack, prove the *guarded* path
 //! fits the production stack.
 
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use reprise::lang::Lang;
 use std::fs;
 use tempfile::TempDir;
@@ -75,22 +75,6 @@ fn deep_operator_chain_completes_and_is_flagged_ir() {
     assert!(
         units[0].parse_degraded,
         "a depth-truncated unit must be flagged parse_degraded (visible, never silent)",
-    );
-}
-
-#[test]
-fn deep_operator_chain_completes_and_is_flagged_historical() {
-    // The still-selectable historical normalizer runs the `normalize::convert` descent.
-    let src = deep_rust_chain(DEEP);
-    let units = on_worker_stack(move || {
-        let mut cfg = Config::default();
-        cfg.normalize.normalizer = Normalizer::Historical;
-        reprise::units_from_source(&src, Lang::Rust, &cfg)
-    });
-    assert_eq!(units.len(), 1);
-    assert!(
-        units[0].parse_degraded,
-        "historical-path depth truncation must also flag parse_degraded",
     );
 }
 

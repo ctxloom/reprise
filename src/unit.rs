@@ -4,7 +4,7 @@
 //! fully-inlined variant (spec §12 cap) — and variants are tagged so the
 //! matching tiers can label findings `inline-assisted`.
 
-use crate::config::{Config, Normalizer};
+use crate::config::Config;
 use crate::fingerprint;
 use crate::fold::{self, RepeatFinding};
 use crate::lang::Lang;
@@ -302,27 +302,15 @@ pub fn extract_file_units_keep_raw(
     cfg: &Config,
     label_interner: &std::sync::Arc<crate::intern::LabelInterner>,
 ) -> FileUnits {
-    // Normalizer selector (non-boolean, plugin-extensible — D-IR-3): the "ir" plugin
-    // lowers directly to the canonical IR (D-IR-1a) and skips the historical passes.
-    // A language without an IR frontend yet (TS, Kotlin) falls back to the historical
-    // normalizer so those files still scan (per-language capability gate, §9 P2).
-    if cfg.normalize.normalizer == Normalizer::Ir && crate::frontend::has_ir_frontend(lang) {
+    // A language with an IR frontend lowers directly to the canonical IR (D-IR-1a) and skips
+    // the per-language passes. TypeScript and Kotlin have no IR frontend yet, so they lower
+    // through their historical `LanguageProfile` (D84).
+    if is_ir(lang) {
         return extract_ir_file_units(path, src, lang, cfg, label_interner);
     }
-    // `normalizer = "historical"` (or an IR-frontend-less language under `"ir"`, which also
-    // falls to this branch) is about to call `lang.profile()` below (via `pass_and_fold`). C
-    // has no historical `LanguageProfile` (WP-K1a: IR-frontend-only, CLAUDE.md — the
-    // historical per-grammar layer is retired for new languages), so fail loudly here with an
-    // actionable message rather than let `profile()` panic deep in the pipeline. The primary
-    // production entry point (`corpus_units` in `src/lib.rs`) already checks this earlier and
-    // returns a clean `anyhow` error before any file reaches this function; this assert is the
-    // belt-and-suspenders guard for the lower-level extraction APIs (`extract_file_units`,
-    // `units_from_source`) that bypass `corpus_units`.
     assert!(
         lang.has_historical_profile(),
-        "reprise: `normalizer = \"historical\"` does not support {lang:?} ({}) — C is \
-         IR-frontend-only; select `normalizer = \"ir\"` (the default) or exclude these files \
-         from the scan",
+        "reprise: {lang:?} has neither an IR frontend nor a historical profile ({})",
         path.display(),
     );
     let mut out = FileUnits {
@@ -522,10 +510,10 @@ fn pass_and_fold(
     (tree, found)
 }
 
-/// Whether extraction for `lang` used the IR normalizer (else the historical path,
-/// including the TS/Kotlin fallback under `normalizer = "ir"`, §9 P2).
-pub(crate) fn is_ir(lang: Lang, cfg: &Config) -> bool {
-    cfg.normalize.normalizer == Normalizer::Ir && crate::frontend::has_ir_frontend(lang)
+/// Whether extraction for `lang` lowers to the canonical IR: it has an IR frontend. Else it
+/// lowers through its historical `LanguageProfile` (TypeScript, Kotlin; D84).
+pub(crate) fn is_ir(lang: Lang) -> bool {
+    crate::frontend::has_ir_frontend(lang)
 }
 
 /// The IR analog of [`pass_and_fold`] for a spliced inline variant: re-run recursion
@@ -643,7 +631,7 @@ pub fn finish_variant(
     // IR-path variants re-run the canonical IR passes (`frontend::run_passes`) rather
     // than the historical `apply_passes`, so a spliced variant converges with the
     // frontend's own canonical form for the equivalent hand-inlined function.
-    let (tree, _found) = if is_ir(base.lang, cfg) {
+    let (tree, _found) = if is_ir(base.lang) {
         ir_pass_and_fold(expanded, &base.name, base.lang, cfg, label_interner)
     } else {
         pass_and_fold(expanded, base.lang, cfg, label_interner)
@@ -720,63 +708,22 @@ mod tests {
     use super::*;
 
     fn ir_cfg() -> Config {
-        let mut cfg = Config::default();
-        cfg.normalize.normalizer = Normalizer::Ir;
-        cfg
+        Config::default()
     }
 
     #[test]
-    fn ir_normalizer_is_the_default() {
-        // The canonical IR is the default since the §8 switchover: each function lowers to the
-        // `Unit` canonical root (the `Unit` kind is IR-only).
+    fn a_language_with_a_frontend_lowers_to_the_ir() {
+        // Each function lowers to the `Unit` canonical root (the `Unit` kind is IR-only).
         let cfg = Config::default();
-        assert_eq!(cfg.normalize.normalizer, Normalizer::Ir);
         let units = units_from_source("fn add(a: i32) -> i32 { return a + 1; }", Lang::Rust, &cfg);
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].tree.expect_resident().kind.as_str(), "Unit");
     }
 
     #[test]
-    fn historical_normalizer_is_still_selectable() {
-        // The per-grammar historical normalizer stays fully supported: selecting it keeps the
-        // per-grammar tree (the `Unit` canonical root is IR-only), unchanged from before the flip.
-        let mut cfg = Config::default();
-        cfg.normalize.normalizer = Normalizer::Historical;
-        let units = units_from_source("fn add(a: i32) -> i32 { return a + 1; }", Lang::Rust, &cfg);
-        assert_eq!(units.len(), 1);
-        assert_ne!(units[0].tree.expect_resident().kind.as_str(), "Unit");
-    }
-
-    #[test]
-    fn c_has_no_historical_profile_and_ir_is_unaffected() {
-        // C is IR-frontend-only (WP-K1a): `normalizer = "ir"` (the default) works normally...
+    fn c_lowers_to_the_ir() {
+        // C is IR-frontend-only (WP-K1a).
         let units = units_from_source("int add(int a) { return a + 1; }", Lang::C, &ir_cfg());
-        assert_eq!(units.len(), 1);
-        assert_eq!(units[0].tree.expect_resident().kind.as_str(), "Unit");
-    }
-
-    #[test]
-    #[should_panic(expected = "does not support")]
-    fn c_under_historical_normalizer_fails_loudly_not_silently() {
-        // ...but `normalizer = "historical"` has no `LanguageProfile` for C (CLAUDE.md: the
-        // historical per-grammar layer is retired for new languages) — this must fail LOUDLY
-        // (a clear, actionable panic) rather than silently produce wrong/empty output or let
-        // `Lang::profile()` panic with an unrelated message deep in the pipeline. The primary
-        // production path (`corpus_units` in `src/lib.rs`) catches this earlier with a clean
-        // `anyhow` error instead of a panic — see `c_historical_policy.rs`'s integration test.
-        let mut cfg = Config::default();
-        cfg.normalize.normalizer = Normalizer::Historical;
-        let _ = units_from_source("int add(int a) { return a + 1; }", Lang::C, &cfg);
-    }
-
-    #[test]
-    fn ir_normalizer_selector_produces_canonical_units() {
-        // `normalizer = "ir"` lowers to the canonical `Unit` root (not `function_item`).
-        let units = units_from_source(
-            "fn add(a: i32) -> i32 { return a + 1; }",
-            Lang::Rust,
-            &ir_cfg(),
-        );
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].tree.expect_resident().kind.as_str(), "Unit");
     }

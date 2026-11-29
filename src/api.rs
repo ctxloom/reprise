@@ -26,13 +26,8 @@ pub type Elem = (Box<str>, u8, bool, bool);
 /// built from, before the corpus-wide IDF/rarity filtering (which stays in
 /// `api_groups_for_lang`, where document frequency exists). Public so the fused
 /// digest pass computes it with the SAME extractor at unit-creation time.
-pub fn call_elems(
-    tree: &NormNode,
-    lang: Lang,
-    cfg: &Config,
-    li: &LabelInterner,
-) -> BTreeMap<Elem, u32> {
-    let shapes = Shapes::for_lang(lang, cfg);
+pub fn call_elems(tree: &NormNode, lang: Lang, li: &LabelInterner) -> BTreeMap<Elem, u32> {
+    let shapes = Shapes::for_lang(lang);
     let mut elems = BTreeMap::new();
     // The unit body's final statement/expression is a tail position, like
     // returns: `return f(x)` and block-tail `f(x)` must agree.
@@ -126,7 +121,7 @@ fn api_groups_for_lang(
         None => eligible
             .par_iter()
             .map(|&i| {
-                let elems = call_elems(units[i].tree.expect_resident(), lang, cfg, li);
+                let elems = call_elems(units[i].tree.expect_resident(), lang, li);
                 (i, std::borrow::Cow::Owned(elems))
             })
             .collect(),

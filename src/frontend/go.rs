@@ -1,8 +1,7 @@
 //! Go frontend: tree-sitter `function_declaration` / `method_declaration` CST →
 //! canonical IR. A *mapping* only — every synthesis and the recursion/loop algorithms
 //! are shared in [`super`], so a Go `for … range` lowers to the **same** iterated
-//! `Loop` a Rust/Python `for` does. Contrast the historical `src/lang/go.rs` (the full
-//! per-grammar normalizer): this re-implements *no* algorithm.
+//! `Loop` a Rust/Python `for` does. It re-implements *no* algorithm.
 //!
 //! Go quirks handled here: block bodies wrap a `statement_list` (spliced away, D23);
 //! `for` has four surface forms (infinite / condition-only / `range` / C-style

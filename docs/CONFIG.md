@@ -9,7 +9,7 @@ This document walks the **actual implemented config surface** (`src/config.rs`),
 which has drifted from the spec's `docs/PLAN.md` §9 in the ways called out below.
 Where a default differs from the spec, the governing `DECISIONS.md` entry is
 cited. Enumerated keys (`[tests] mode`, `[report] sarif_fingerprint`, `[memory] force_gate`,
-`[cache] mode`, `[retrieval] retriever`, `[normalize] normalizer`, `[report] literal_table_repeats`)
+`[cache] mode`, `[retrieval] retriever`, `[report] literal_table_repeats`)
 reject an unknown value when the file is parsed, naming it. The load path also validates `[report] fail_on` at load time (a typo fails
 `scan`/`check` immediately with the valid-tier list, rather than only surfacing
 in CI — D31).
@@ -22,8 +22,8 @@ in CI — D31).
 | `[api_profile] api_profile_sim` 0.8 → **0.5** | §7.4(d) sweep: the rare-callee floor (not sim) carries precision at function granularity | D29 |
 | `[thresholds] hole_hash_min_cover` | **dead-but-accepted** — hole-context hashes were deleted (lost the retrieval rivalry); key retained for config compatibility, reading it changes nothing | D16 |
 | new `[retrieval]` section | `landmark_pairs`, `shared_landmarks_min`, `owner_pair_window` — tuning constants promoted to config so they can't hide behind rebuilds | D27 |
-| new `[normalize]` section | `literal_keep` — spec §5.2.5 keep-list, not tabulated in §9 — plus `normalizer`, the IR/historical selector (`"ir"` is the default since the §8 switchover) | — |
-| new `_ir` threshold twins | `min_unit_tokens_ir`, `histogram_min_votes_ir` — the IR trees are ~18% more compact, so the size and vote floors are per-normalizer | — |
+| new `[normalize]` section | `literal_keep` — spec §5.2.5 keep-list, not tabulated in §9 | — |
+| `[thresholds] min_unit_tokens` 40 → **33**, `histogram_min_votes` 5 → **4** | calibrated on the ~18% more compact canonical IR trees (`× 0.815`); one value for every language | D84 |
 | new `[cache]` section | `mode` (`per-file` / `off`), `base_state_entries` — the on-disk caches | D19, D77 |
 | new `[memory]` section | `budget_fraction`, `budget_bytes`, `force_gate`, `pack_dir` — the post-extraction spill gate; performance-only, never changes output | — |
 | `[scan] generated_paths` | spec §5.1 names these globs; §9's table only listed `generated_markers` | — |
@@ -46,40 +46,39 @@ The single most important precision knob is `min_unit_tokens` — the
 tree (D1).
 
 > **D47 — MEASURED NO-GO (2026-07-05; docs/substantiality-metric.md §0).** These token-size floors
-> (`min_unit_tokens`/`_ir`, `min_seq_tokens`, `histogram_min_votes`/`_ir`, `fold_min_repeats`) are a
-> *representation-dependent* size proxy — the ~18% IR compaction is why they grew per-normalizer `_ir`
-> twins. A replacement by a landmark-density + IDF substantiality score was proposed **and measured** — it
+> (`min_unit_tokens`, `min_seq_tokens`, `histogram_min_votes`, `fold_min_repeats`) are a
+> *representation-dependent* size proxy — the ~18% IR compaction is why `min_unit_tokens` and
+> `histogram_min_votes` carry the IR-scaled values (D84). A replacement by a landmark-density + IDF substantiality score was proposed **and measured** — it
 > **fails**: landmark count is a size proxy (r=0.994 with token count → not representation-invariant), and
 > structural rarity cannot see the substantive-vs-trivial-small distinction (which is *semantic*, not
-> structural). **The floors and the `_ir` twins stay as the knob.**
+> structural). **The floors stay as the knob.**
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `min_unit_tokens` | int | `40` | Units below this many normalized tokens are discarded (aggressive normalization makes small functions converge — true-but-useless). Applies to the historical normalizer. |
-| `min_unit_tokens_ir` | int | `33` | Same floor for `[normalize] normalizer = "ir"`. The IR canonical trees measured ~18% more compact than the historical grammar trees, so the same real clone scores fewer tokens on the IR path; `40` would filter reportable IR units historical keeps. `33` is the compaction-scaled floor (`40 × 0.815`), recalibrated to restore IR-path recall parity at zero measured precision cost. `Config::min_unit_floor()` selects between the two by the active normalizer; a non-IR language under `normalizer = "ir"` falls back to the historical normalizer and is gated marginally looser. |
+| `min_unit_tokens` | int | `33` | Units below this many normalized tokens are discarded (aggressive normalization makes small functions converge — true-but-useless). `33` is calibrated on the canonical IR trees, which measured ~18% more compact than grammar trees (`40 × 0.815`). One floor for every language: TypeScript and Kotlin, which lower through their historical profiles, use it too (D84). |
 | `min_seq_tokens` | int | `30` | Sequence-tier maximal-repeat floor: sub-unit exact runs shorter than this are not reported. |
 | `bag_min_subtree_tokens` | int | `6` | Subtree-hash-bag floor: subtrees smaller than this don't enter the retrieval bag. |
 | `candidate_sim` | float | `0.70` | Bag-Jaccard retrieval threshold (estimated) for near-miss candidate pairs. |
 | `hole_hash_min_cover` | float | `0.5` | **Dead-but-accepted** (D16). Was the template/pair fingerprint retrieval threshold for hole-context hashes; that layer lost the retrieval rivalry and was deleted. The key is still parsed for config compatibility but has no effect. |
-| `histogram_min_votes` | int | `5` | Offset-histogram diagonal acceptance: minimum aligned-fingerprint votes for a candidate to reach anti-unification. The effective threshold scales up with unit size — `max(histogram_min_votes, min_inventory/8)` (D22). Applies to the historical normalizer. |
-| `histogram_min_votes_ir` | int | `4` | Same vote floor for `[normalize] normalizer = "ir"`, and the same compaction story as `min_unit_tokens_ir`: the more compact IR trees offer proportionally fewer shared subtrees to vote a diagonal, so the historical 5-vote bar rejects real IR-path pairs before anti-unification. `5 × 0.815 ≈ 4`. `Config::histogram_min_votes()` selects between the two by the active normalizer. |
+| `histogram_min_votes` | int | `4` | Offset-histogram diagonal acceptance: minimum aligned-fingerprint votes for a candidate to reach anti-unification. The effective threshold scales up with unit size — `max(histogram_min_votes, min_inventory/8)` (D22). `4` is the IR-calibrated value (`5 × 0.815`), for every language (D84). |
 | `max_divergence` | float | `0.18` | Anti-unification acceptance: `(|σ1|+|σ2|)/(2·|T|)` must be ≤ this. Reported similarity = `1 − divergence`. **Raised from the spec's 0.15** (D13). |
 | `max_holes` | int | `5` | AU acceptance: max factorable holes before a pair is demoted to `weak-similarity`. Consistent local↔local renames and synthetic lowering machinery are zero-cost and don't count against this budget (D14). |
 | `fold_min_repeats` | int | `3` | Minimum consecutive matching sibling subtrees to fold into a `REPEAT` node (sibling-run folding, spec §5.3). |
 | `repeat_min_template_tokens` | int | `15` | Per-repetition floor for an `internal-repeat` finding: reported only when ONE repetition has at least this many normalized tokens. `min_seq_tokens` bounds a run's total mass, which admits three 10-token one-liners; this bounds what a reviewer would re-roll. Report-time only — the fold itself, which canonicalizes unrolled loops, is unaffected. `0` disables. Dropped findings are counted in `stats.internal_repeats_below_rep_floor` (D73). |
-| `micro_exact_min_tokens` | int | `15` | Micro-exact (D82): an exact duplicate of units **below** the unit floor (`min_unit_tokens_ir` / `min_unit_tokens`) is reported as an `exact-normalized` group at `"prominence": "micro"` (ranked last, never gating `check`, SARIF `note`) when the shared unit has at least this many tokens and passes the admission gate below. `0` disables the pass. Rejected buckets are counted in `stats.micro_exact_rejected`. Calibrated on two Rust corpora; unmeasured for other languages. |
+| `micro_exact_min_tokens` | int | `15` | Micro-exact (D82): an exact duplicate of units **below** the unit floor (`min_unit_tokens`) is reported as an `exact-normalized` group at `"prominence": "micro"` (ranked last, never gating `check`, SARIF `note`) when the shared unit has at least this many tokens and passes the admission gate below. `0` disables the pass. Rejected buckets are counted in `stats.micro_exact_rejected`. Calibrated on two Rust corpora; unmeasured for other languages. |
 | `micro_exact_min_kinds` | int | `8` | Micro-exact admission: the shared unit has at least this many distinct node kinds (a native node's tag counts as its own kind). |
 | `micro_exact_max_literal_buckets` | int | `0` | Micro-exact admission, second half: the group is admitted if its copies span ≥ 2 files and the unit names ≥ 2 external names, **or** the unit has at most this many bucketed literals. Literal bucketing is what makes most small exact duplicates false (stubs and fakes that differ only in their strings). |
 
 ## `[normalize]`
 
-Not tabulated in spec §9; implements the §5.2.5 literal keep-list and selects the
-normalizer.
+Not tabulated in spec §9; implements the §5.2.5 literal keep-list. Which normalizer a
+file takes is a fact of its language, not a setting: Rust, Python, Go and C lower to the
+canonical IR (`src/frontend` + `src/ir`); TypeScript and Kotlin, which have no IR frontend
+yet, lower through their per-language profiles (`src/lang`, D84).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `literal_keep` | list of strings | `["0", "1", "-1", ""]` | Literals whose identity is structural and are **not** abstracted to typed buckets. String literals compare by inner content, numeric literals by text. |
-| `normalizer` | string | `"ir"` | Which normalizer produces the canonical tree fed to matching. `"ir"` is the `src/frontend` + `src/ir` canonical IR — **the default** since the §8 switchover. `"historical"` is the per-language `src/lang` profile path, still supported and selectable. An unknown value (a typo like `"irr"`) fails at config load, so it can never silently fall through to the historical path. Languages without an IR frontend (TypeScript, Kotlin) fall back to the historical path even under `"ir"`. C is the converse — it is **IR-frontend-only**, so `"historical"` **refuses a scan** containing `.c`/`.h` files with an error naming the first one (select `"ir"`, or exclude those files); it never skips them silently. The IR trees are ~18% more compact, which is why the size and vote floors have per-normalizer `_ir` twins. This value enters the extraction cache key. |
 
 ## `[report]`
 
@@ -131,7 +130,7 @@ the spliced callee body, which exists once in the source however many callers sp
 | `max_callee_tokens` | int | `120` | Inline only callees at or below this many tokens, measured on the **raw** (pre-fold) body — folding under-reports the mass a splice inserts (D18). |
 | `max_depth` | int | `2` | Maximum inline recursion depth. |
 | `max_candidates` | int | `3` | Skip a call site with more than this many resolution candidates (after the same-file → same-dir → repo-wide preference filter). Ambiguity-skip counts appear in scan stats. |
-| `min_caller_tokens` | int | the unit floor (`min_unit_tokens_ir`, or `min_unit_tokens` on the historical path) | Caller-own floor for an `inline-assisted` match. Text the inliner splices in may help two units **align**, but only source-present (caller-written) text is evidence: the larger side's distinct caller-own aligned tokens must reach this, so two thin callers of one helper no longer match on the helper's body. The larger side, so a thin caller still matches a copy with the helper's body written out. `0` disables the gate. Rejections are counted in `stats.retrieval.inline_caller_floor_rejected`; pairs whose divergence over source-present text alone exceeds `max_divergence` are rejected too (`inline_source_divergence_rejected`). D72. |
+| `min_caller_tokens` | int | the unit floor (`min_unit_tokens`) | Caller-own floor for an `inline-assisted` match. Text the inliner splices in may help two units **align**, but only source-present (caller-written) text is evidence: the larger side's distinct caller-own aligned tokens must reach this, so two thin callers of one helper no longer match on the helper's body. The larger side, so a thin caller still matches a copy with the helper's body written out. `0` disables the gate. Rejections are counted in `stats.retrieval.inline_caller_floor_rejected`; pairs whose divergence over source-present text alone exceeds `max_divergence` are rejected too (`inline_source_divergence_rejected`). D72. |
 
 ## `[api_profile]`
 

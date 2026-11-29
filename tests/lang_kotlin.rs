@@ -2,11 +2,10 @@
 //! (DECISIONS.md D23). Exact-tier convergence at the fingerprint level;
 //! recursion↔iteration and @Test recognition at extraction / `scan` level.
 
-use reprise::config::{Config, Normalizer};
 use reprise::lang::Lang;
 
 mod common;
-use common::{assert_no_orphan_continue, fp, is_test_unit, pair_tier, pair_tier_cfg};
+use common::{assert_no_orphan_continue, fp, is_test_unit, pair_tier};
 
 // ---------- t1: comments + whitespace ----------
 
@@ -115,21 +114,6 @@ fn kt_tail_recursion_converges_with_iteration() {
         tier.as_deref()
             .is_some_and(|t| matches!(t, "exact-normalized" | "near-normalized" | "exact-region")),
         "tail recursion must converge with iteration; got {tier:?}"
-    );
-}
-
-#[test]
-fn kt_tail_recursion_converges_with_iteration_ir() {
-    // Under `normalizer = "ir"` Kotlin has no IR frontend yet, so it falls back to the
-    // historical normalizer (§9 per-language capability gate) — the recursion↔iteration
-    // convergence still holds on the IR-selected path.
-    let mut cfg = Config::default();
-    cfg.normalize.normalizer = Normalizer::Ir;
-    let tier = pair_tier_cfg(&[("aa.kt", KT_ITER), ("bb.kt", KT_TAIL)], &cfg);
-    assert!(
-        tier.as_deref()
-            .is_some_and(|t| matches!(t, "exact-normalized" | "near-normalized" | "exact-region")),
-        "tail recursion must converge with iteration on the IR path; got {tier:?}"
     );
 }
 

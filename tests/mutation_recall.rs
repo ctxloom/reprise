@@ -15,7 +15,7 @@
 //! `ir-unrolled-table` class (`benches/mutations/repeats/`) plants one internal repeat per
 //! file and gates the `internal-repeat` tier's recall (D73).
 
-use reprise::config::{Config, Normalizer};
+use reprise::config::Config;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -32,33 +32,16 @@ struct Seed {
     meta: SeedMeta,
 }
 
-/// Whether this bench run is pinned to the historical normalizer (`just bench-mutations-historical`,
-/// `REPRISE_NORMALIZER=historical`) — mirrors [`bench_config`]'s own env read. C has no historical
-/// `LanguageProfile` (`Lang::has_historical_profile` is false — CLAUDE.md retires the per-grammar
-/// historical layer for new languages): `corpus_units`/`scan` refuse `normalizer = "historical"`
-/// outright for any C file (a clean `anyhow` error, by design — see `src/lib.rs`/`src/unit.rs`).
-/// [`load_seeds`] uses this to leave C OUT of the seed set on the historical run, rather than let
-/// every `converges()` call on a C seed error out — the bench harness handling C's no-historical-mode
-/// policy cleanly, per the WP-K1b brief, instead of the historical gate simply failing on C input.
-fn normalizer_is_historical() -> bool {
-    std::env::var("REPRISE_NORMALIZER").as_deref() == Ok("historical")
-}
-
 fn load_seeds() -> Vec<Seed> {
     let mut seeds = Vec::new();
-    let mut dirs = vec![
+    let dirs = vec![
         ("rust", "rs"),
         ("python", "py"),
         ("typescript", "ts"),
         ("go", "go"),
         ("kotlin", "kt"),
+        ("c", "c"),
     ];
-    // C is IR-frontend-only (WP-K1b) — excluded from the historical run (see
-    // `normalizer_is_historical`'s doc comment), included on every other run (the default IR
-    // path `just bench-mutations`/`bench-mutations-ir`).
-    if !normalizer_is_historical() {
-        dirs.push(("c", "c"));
-    }
     for (dir, ext) in dirs {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("benches/mutations/seeds")
@@ -87,19 +70,11 @@ fn load_seeds() -> Vec<Seed> {
 
 // ---------- harness ----------
 
-/// Base config for a bench run. `REPRISE_NORMALIZER` (`ir` or `historical`) pins the
-/// whole bench to that normalizer (`just bench-mutations-ir` /
-/// `just bench-mutations-historical`). Unset, it runs `Config::default()`, whose
-/// normalizer is `ir`, so `just bench-mutations` measures the IR path. TypeScript and
-/// Kotlin seeds run the historical normalizer under either setting: they have no IR
-/// frontend.
+/// Base config for a bench run: `Config::default()`, plus the env overrides below. Rust,
+/// Python, Go and C seeds lower to the IR; TypeScript and Kotlin seeds through their
+/// historical profiles (no IR frontend).
 fn bench_config() -> Config {
     let mut cfg = Config::default();
-    if let Ok(n) = std::env::var("REPRISE_NORMALIZER") {
-        cfg.normalize.normalizer = n
-            .parse::<Normalizer>()
-            .expect("REPRISE_NORMALIZER must be one of: ir, historical");
-    }
     // Landmark fan-out override, so the oracle can gate a `retrieval.landmark_fan_out`
     // sweep (the bench builds its Config in-process and never reads a `reprise.toml`).
     if let Ok(v) = std::env::var("REPRISE_LM_FAN_OUT") {
@@ -183,9 +158,8 @@ fn load_companions(seed: &Seed, class: &str) -> Vec<String> {
 }
 
 /// Per-(class, language) tallies. The aggregate lines above mix languages that take
-/// different normalizer paths: TypeScript and Kotlin have no IR frontend, so they run the
-/// historical normalizer even under `REPRISE_NORMALIZER=ir`. An IR-vs-historical parity
-/// comparison is only meaningful per language, so every run prints this breakdown too.
+/// different normalizer paths (TypeScript and Kotlin lower through their historical
+/// profiles), so every run prints this per-language breakdown too.
 type ByLang = BTreeMap<(String, String), (u32, u32)>;
 
 fn tally(by_lang: &mut ByLang, class: &str, seed: &Seed, hit: bool) {
@@ -461,15 +435,10 @@ fn internal_repeat_recall_is_100_percent() {
         planted.len() - missed.len(),
         planted.len()
     );
-    // Measured: the historical normalizer's fold extracts no repeat from the Go case at all
-    // (`stats.internal_repeats_*` both 0 — a historical-path gap, not D73's gate). Pinned
-    // exactly, so a change in either direction is seen.
-    let expected: &[&str] = if normalizer_is_historical() {
-        &["go/unrolled_table.go"]
-    } else {
-        &[]
-    };
-    assert_eq!(missed, expected, "internal repeats not reported");
+    assert!(
+        missed.is_empty(),
+        "internal repeats not reported: {missed:?}"
+    );
 }
 
 /// Random-pair control (spec §7.1): scanning ALL seeds together must produce

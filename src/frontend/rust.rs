@@ -1,6 +1,5 @@
 //! Rust frontend: tree-sitter `function_item` CST → canonical IR. A *mapping* only —
-//! every synthesis and recursion helper is shared in [`super`]. Contrast the historical
-//! `src/lang/rust.rs` (the full per-grammar normalizer): this is a small fraction of it.
+//! every synthesis and recursion helper is shared in [`super`].
 
 use super::ElseShape;
 use super::Lowering as L;
@@ -230,8 +229,7 @@ impl Frontend for Rust {
 /// code: `assert!(!x)` is the opposite assertion of `assert!(x)`, and `a - b` is not `a + b`.
 /// Every other anonymous token is left out, as it is outside macros: delimiters and separators
 /// (the tree's nesting and sibling order encode them; `vec![a, b]` means `vec!(a, b)`), path and
-/// field punctuation (`.`, `::`, `:`), and keywords. Shared by both normalizers
-/// (`lang::rust::keep_anon`); measured in D80.
+/// field punctuation (`.`, `::`, `:`), and keywords. Measured in D80.
 pub(crate) fn token_tree_keeps(token: &str) -> bool {
     matches!(
         token,
