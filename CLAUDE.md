@@ -57,6 +57,14 @@ Corollaries that follow from the same rule:
 - **Instrument so the next person cannot repeat this.** Where a mechanism's value is unmeasurable,
   the fix is a counter, not an argument. `verified_only_bag` did not exist, which is precisely why
   a zero-yield join ran on every scan for the life of the project.
+- **Cap every measurement scan and every mutation run in its own cgroup.** The machine hard-crashed
+  mid-scan once, with no OOM record, and the cause was never found. Run under
+  `systemd-run --user --scope -p MemoryMax=<N> -p MemorySwapMax=0 -q` (inside a ctxloom session, set
+  `XDG_RUNTIME_DIR=/run/user/1000` and `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`; in
+  zsh, pass the prefix as an array). A run that blows its cap is a recorded failure, with its
+  numbers, never a retry with a bigger cap. Before a mutation run, check `uptime` and `free -g`:
+  a workspace-scoped cherenkov run peaks near 15 GB for one module, so don't start one on a loaded
+  machine.
 
 ## Cross-language: converge the *tooling*, best-effort the *behavior*
 
