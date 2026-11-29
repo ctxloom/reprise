@@ -53,7 +53,9 @@ fn section_of(r: &ScanReport, names: &[&str]) -> &'static str {
 }
 
 fn in_cfg_test_mod(items: &str) -> String {
-    format!("pub fn lib_entry() -> u32 {{ 1 }}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{items}}}\n")
+    format!(
+        "pub fn lib_entry() -> u32 {{ 1 }}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{items}}}\n"
+    )
 }
 
 #[test]
@@ -61,7 +63,10 @@ fn duplicated_test_bodies_go_to_the_test_section() {
     let r = scan_files(
         &[
             ("src/a.rs", in_cfg_test_mod(&body("sums_a", "#[test]"))),
-            ("src/b.rs", in_cfg_test_mod(&body("sums_b", "#[tokio::test]"))),
+            (
+                "src/b.rs",
+                in_cfg_test_mod(&body("sums_b", "#[tokio::test]")),
+            ),
         ],
         &Config::default(),
     );
@@ -84,8 +89,14 @@ fn duplicated_helpers_in_cfg_test_mods_stay_in_main() {
 fn duplicated_helpers_in_test_rs_siblings_stay_in_main() {
     let r = scan_files(
         &[
-            ("src/a.test.rs", format!("use super::*;\n{}", body("runs_a", ""))),
-            ("src/b.test.rs", format!("use super::*;\n{}", body("runs_b", ""))),
+            (
+                "src/a.test.rs",
+                format!("use super::*;\n{}", body("runs_a", "")),
+            ),
+            (
+                "src/b.test.rs",
+                format!("use super::*;\n{}", body("runs_b", "")),
+            ),
         ],
         &Config::default(),
     );
@@ -108,7 +119,10 @@ fn duplicated_helpers_under_a_tests_dir_stay_in_main() {
 fn a_body_duplicating_a_helper_stays_in_main() {
     let r = scan_files(
         &[
-            ("src/a.rs", in_cfg_test_mod(&body("checks_inline", "#[test]"))),
+            (
+                "src/a.rs",
+                in_cfg_test_mod(&body("checks_inline", "#[test]")),
+            ),
             ("src/b.rs", in_cfg_test_mod(&body("shared_check", ""))),
         ],
         &Config::default(),
@@ -120,8 +134,14 @@ fn a_body_duplicating_a_helper_stays_in_main() {
 fn cfg_attr_test_on_production_code_is_production() {
     let r = scan_files(
         &[
-            ("src/a.rs", body("confirm_a", "#[cfg_attr(test, mutants::skip)]")),
-            ("src/b.rs", body("confirm_b", "#[cfg_attr(test, mutants::skip)]")),
+            (
+                "src/a.rs",
+                body("confirm_a", "#[cfg_attr(test, mutants::skip)]"),
+            ),
+            (
+                "src/b.rs",
+                body("confirm_b", "#[cfg_attr(test, mutants::skip)]"),
+            ),
         ],
         &Config::default(),
     );
@@ -188,7 +208,10 @@ fn rust_roles_from_the_file() {
 fn members_carry_their_role() {
     let r = scan_files(
         &[
-            ("src/a.rs", in_cfg_test_mod(&body("checks_inline", "#[test]"))),
+            (
+                "src/a.rs",
+                in_cfg_test_mod(&body("checks_inline", "#[test]")),
+            ),
             ("src/b.rs", in_cfg_test_mod(&body("shared_check", ""))),
         ],
         &Config::default(),

@@ -4,8 +4,7 @@
 //! directly, matching the Rust/Python shape the passes assume.
 
 use super::{
-    LanguageProfile, child_field, count_self_calls, is_raw_ident, raw_name,
-    synth_call, synth_ident,
+    LanguageProfile, child_field, count_self_calls, is_raw_ident, raw_name, synth_call, synth_ident,
 };
 use crate::intern::{Field, Kind};
 use crate::tree::{Bucket, Label, NormNode};

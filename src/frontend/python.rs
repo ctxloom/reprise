@@ -200,25 +200,24 @@ impl Frontend for Python {
 
 /// This language's test-code predicate (any test code, body or support).
 fn is_test_unit(node: Node, src: &str, name: &str, path: &std::path::Path) -> bool {
-        if name.starts_with("test_") || name.ends_with("_test") || crate::lang::path_is_testy(path)
-        {
+    if name.starts_with("test_") || name.ends_with("_test") || crate::lang::path_is_testy(path) {
+        return true;
+    }
+    // Decorators live on the wrapping decorated_definition.
+    if let Some(parent) = node.parent()
+        && parent.kind() == "decorated_definition"
+    {
+        let text = parent
+            .utf8_text(src.as_bytes())
+            .unwrap_or_default()
+            .lines()
+            .take_while(|l| l.trim_start().starts_with('@'))
+            .collect::<String>();
+        if text.contains("pytest") || text.contains("fixture") || text.contains("test") {
             return true;
         }
-        // Decorators live on the wrapping decorated_definition.
-        if let Some(parent) = node.parent()
-            && parent.kind() == "decorated_definition"
-        {
-            let text = parent
-                .utf8_text(src.as_bytes())
-                .unwrap_or_default()
-                .lines()
-                .take_while(|l| l.trim_start().starts_with('@'))
-                .collect::<String>();
-            if text.contains("pytest") || text.contains("fixture") || text.contains("test") {
-                return true;
-            }
-        }
-        false
+    }
+    false
 }
 
 /// Lower a Python `assignment`. A **parallel** multi-target assignment (`a, b = X, Y`) becomes a

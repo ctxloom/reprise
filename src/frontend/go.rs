@@ -248,11 +248,11 @@ impl Frontend for Go {
 
 /// This language's test-code predicate (any test code, body or support).
 fn is_test_unit(_node: Node, _src: &str, _name: &str, path: &std::path::Path) -> bool {
-        let fname = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or_default();
-        fname.ends_with("_test.go") || crate::lang::path_is_testy(path)
+    let fname = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or_default();
+    fname.ends_with("_test.go") || crate::lang::path_is_testy(path)
 }
 
 /// The named child of a `for_statement` that is the loop *clause* (`for_clause` /

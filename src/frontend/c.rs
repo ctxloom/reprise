@@ -305,17 +305,15 @@ impl Frontend for C {
 
 /// This language's test-code predicate (any test code, body or support).
 fn is_test_unit(_node: Node, src: &str, _name: &str, path: &std::path::Path) -> bool {
-        let fname = path
-            .file_name()
-            .and_then(|f| f.to_str())
-            .unwrap_or_default();
-        if fname.ends_with("_test.c")
-            || fname.ends_with("-test.c")
-            || crate::lang::path_is_testy(path)
-        {
-            return true;
-        }
-        src.contains("kunit_test_suite(") || src.contains("kunit_test_suite_with_init(")
+    let fname = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or_default();
+    if fname.ends_with("_test.c") || fname.ends_with("-test.c") || crate::lang::path_is_testy(path)
+    {
+        return true;
+    }
+    src.contains("kunit_test_suite(") || src.contains("kunit_test_suite_with_init(")
 }
 
 /// Strip a declarator down to its bound `identifier`, descending through any wrapper that
@@ -987,10 +985,20 @@ mod tests {
 
         assert!(super::is_test_unit(node, src, "f", Path::new("foo_test.c")));
         assert!(super::is_test_unit(node, src, "f", Path::new("foo-test.c")));
-        assert!(super::is_test_unit(node, src, "f", Path::new("tests/foo.c")));
+        assert!(super::is_test_unit(
+            node,
+            src,
+            "f",
+            Path::new("tests/foo.c")
+        ));
         assert!(!super::is_test_unit(node, src, "f", Path::new("foo.c")));
 
         let kunit_src = "void f(void) {}\nkunit_test_suite(my_suite);\n";
-        assert!(super::is_test_unit(node, kunit_src, "f", Path::new("foo.c")));
+        assert!(super::is_test_unit(
+            node,
+            kunit_src,
+            "f",
+            Path::new("foo.c")
+        ));
     }
 }

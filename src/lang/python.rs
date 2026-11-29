@@ -1,8 +1,8 @@
 //! Python language profile.
 
 use super::{
-    LanguageProfile, child_field, collect_pattern_idents, count_self_calls, is_raw_ident,
-    raw_name, synth_call, synth_ident,
+    LanguageProfile, child_field, collect_pattern_idents, count_self_calls, is_raw_ident, raw_name,
+    synth_call, synth_ident,
 };
 use crate::intern::{Field, Kind};
 use crate::tree::{Bucket, Label, NormNode};

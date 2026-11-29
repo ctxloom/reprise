@@ -70,7 +70,11 @@ pub fn is_test_unit(src: &str, filename: &str, lang: Lang) -> bool {
 
 /// `(name, role)` of every unit extracted from `src` (named `filename`, language `lang`), in
 /// extraction order (spec §5.1; `reprise::testrole`).
-pub fn unit_roles(src: &str, filename: &str, lang: Lang) -> Vec<(String, reprise::testrole::UnitRole)> {
+pub fn unit_roles(
+    src: &str,
+    filename: &str,
+    lang: Lang,
+) -> Vec<(String, reprise::testrole::UnitRole)> {
     let (units, _) =
         reprise::unit::extract_file_units(Path::new(filename), src, lang, &Config::default());
     units.into_iter().map(|u| (u.name, u.role)).collect()

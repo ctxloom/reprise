@@ -108,6 +108,7 @@ mod tests {
             name: name.into(),
             line_span: (10, 20),
             parse_degraded: false,
+            role: reprise::testrole::UnitRole::Production,
         }
     }
 

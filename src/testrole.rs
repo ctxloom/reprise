@@ -171,11 +171,14 @@ pub(crate) fn rust_attr_is_cfg_test(text: &str) -> bool {
             ")" => {
                 nots.pop();
             }
-            "test" if toks.get(i + 1) != Some(&"=") && !nots.iter().any(|&n| n) => {
-                // Only inside the cfg's own parens (level >= 1), never the `cfg` path itself.
-                if !nots.is_empty() {
-                    return true;
-                }
+            // The `test` option (not a `test = ..` key), inside the cfg's own parens and
+            // outside every `not(..)`.
+            "test"
+                if toks.get(i + 1) != Some(&"=")
+                    && !nots.is_empty()
+                    && !nots.iter().any(|&n| n) =>
+            {
+                return true;
             }
             _ => {}
         }
