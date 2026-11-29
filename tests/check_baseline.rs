@@ -495,6 +495,219 @@ fn deleting_one_member_and_editing_another_still_fires_inconsistent_update() {
     assert_eq!(untouched, ["process_batch_2"], "{f:#?}");
 }
 
+// ---------- deleting a member of a FUZZY-tier group (disloyal-fading) ----------
+//
+// The exact tiers guard the span-overlap fallback with the group fingerprint, so
+// a deleted member cannot be remapped onto the unrelated unit that shifts into
+// its old lines. Near and inline groups have no per-member fingerprint to guard
+// with; this pins that a deletion still LEAVES the group there (D20(d)).
+
+/// Scan `files` in a scratch directory outside the fixture repo (a scan writes
+/// `.reprise/cache`, which must not end up in the fixture's commits).
+fn scan_files(files: &[(&str, &str)]) -> reprise::report::ScanReport {
+    let dir = TempDir::new().unwrap();
+    for (name, src) in files {
+        fs::write(dir.path().join(name), src).unwrap();
+    }
+    reprise::scan(dir.path(), &Config::default()).unwrap()
+}
+
+/// A committed repo holding `files`.
+fn repo_with(files: &[(&str, &str)]) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    for (name, src) in files {
+        fs::write(root.join(name), src).unwrap();
+    }
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "t@example.com"]);
+    git(root, &["config", "user.name", "t"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "baseline"]);
+    dir
+}
+
+/// The tier of the main-section group joining units `a` and `b`, if any.
+fn tier_joining(r: &reprise::report::ScanReport, a: &str, b: &str) -> Option<String> {
+    r.groups
+        .iter()
+        .find(|g| g.members.iter().any(|m| m.name == a) && g.members.iter().any(|m| m.name == b))
+        .map(|g| g.tier.to_string())
+}
+
+/// `family_member(0)` with one extra statement: structurally close to the
+/// family (a near-normalized pair with `family_member(1)`), not equal to it.
+fn near_member() -> String {
+    family_member(0).replace(
+        "    out\n}",
+        "    out.push(String::from(\"trailer\"));\n    out\n}",
+    )
+}
+
+fn assert_no_iu(report: &reprise::check::CheckReport, what: &str) {
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.kind == "inconsistent-update"),
+        "{what} must not fire inconsistent-update: {:#?}",
+        report.findings
+    );
+    assert!(!report.failed(), "{what}: {:#?}", report.findings);
+}
+
+/// The ctxloom report, reduced: a near-normalized pair; the commit deletes one
+/// member and an unrelated function shifts up into its old line range. Deleting
+/// a copy shrinks the group; the survivor is consistent with nothing but itself.
+#[test]
+fn deleting_a_near_group_member_does_not_fire_inconsistent_update() {
+    let near = near_member();
+    let base_a = format!("{near}{UNRELATED}");
+    let b = family_member(1);
+    assert_eq!(
+        tier_joining(
+            &scan_files(&[("a.rs", &base_a), ("b.rs", &b)]),
+            "process_batch_0",
+            "process_batch_1"
+        )
+        .as_deref(),
+        Some("near-normalized"),
+        "fixture must be a near-normalized group"
+    );
+    let dir = repo_with(&[("a.rs", &base_a), ("b.rs", &b)]);
+    let root = dir.path();
+    // Delete the near member; `checksum_stream` now occupies its old lines.
+    fs::write(root.join("a.rs"), UNRELATED).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    assert_no_iu(&report, "deleting one member of a near group");
+}
+
+/// A deletion does not launder a real one-sided edit on the fuzzy tier either:
+/// a near group of three, delete one member and edit another — the edited
+/// survivor vs its untouched sibling still fires, naming only live members.
+/// (Shared-run `exact-region` drift is span-precise and never gates, D39; only
+/// the gating findings are pinned here.)
+#[test]
+fn deleting_a_near_member_and_editing_another_still_fires_inconsistent_update() {
+    let near = near_member();
+    let base_a = format!("{near}{UNRELATED}");
+    let b = family_member(1);
+    let c = family_member(2);
+    let files = [("a.rs", base_a.as_str()), ("b.rs", &b), ("c.rs", &c)];
+    assert_eq!(
+        tier_joining(&scan_files(&files), "process_batch_0", "process_batch_1").as_deref(),
+        Some("near-normalized"),
+        "fixture must be a near-normalized group"
+    );
+    let dir = repo_with(&files);
+    let root = dir.path();
+    fs::write(root.join("a.rs"), UNRELATED).unwrap();
+    // m1 uses lit2 = 85*5 = 425.
+    let edited_b = b.replace("> 425", "> 999");
+    assert_ne!(edited_b, b, "edit did not apply");
+    fs::write(root.join("b.rs"), edited_b).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    let iu: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == "inconsistent-update" && f.fails)
+        .collect();
+    assert!(!iu.is_empty(), "{:#?}", report.findings);
+    assert!(report.failed());
+    for f in iu {
+        let names: Vec<&str> = f
+            .touched
+            .iter()
+            .chain(&f.untouched)
+            .map(|m| m.name.as_str())
+            .collect();
+        assert!(
+            !names.contains(&"process_batch_0") && !names.contains(&"checksum_stream"),
+            "the deleted member left the group; nothing may stand in for it: {f:#?}"
+        );
+    }
+}
+
+/// A ~100-token helper, and two callers: one calls it, the other has its body
+/// written out — an inline-assisted pair (same shape as tests/inline_accounting.rs).
+const IA_HELPER: &str = r#"
+fn settle_marks(lines: &[String], mark: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = 0;
+    for line in lines {
+        if line.starts_with(mark) {
+            seen += 1;
+            if seen > limit {
+                break;
+            }
+            out.push(line.trim_start_matches(mark).to_string());
+        } else if line.is_empty() {
+            out.push(String::from("-"));
+        }
+    }
+    out.sort();
+    out
+}
+"#;
+
+const IA_CALLER: &str = r#"
+fn collect_answers(world: &mut World) -> Vec<String> {
+    let lines = world.lines.clone();
+    settle_marks(&lines, "answer:", 3)
+}
+"#;
+
+const IA_WRITTEN_OUT: &str = r#"
+fn collect_answers_flat(world: &mut World) -> Vec<String> {
+    let lines = world.lines.clone();
+    let mut out = Vec::new();
+    let mut seen = 0;
+    for line in &lines {
+        if line.starts_with("answer:") {
+            seen += 1;
+            if seen > 3 {
+                break;
+            }
+            out.push(line.trim_start_matches("answer:").to_string());
+        } else if line.is_empty() {
+            out.push(String::from("-"));
+        }
+    }
+    out.sort();
+    out
+}
+"#;
+
+/// Same as the near case, on the inline-assisted tier: delete the calling
+/// member; an unrelated function shifts into its old lines.
+#[test]
+fn deleting_an_inline_group_member_does_not_fire_inconsistent_update() {
+    let base_a = format!("{IA_CALLER}{UNRELATED}");
+    let files = [
+        ("a.rs", base_a.as_str()),
+        ("helper.rs", IA_HELPER),
+        ("flat.rs", IA_WRITTEN_OUT),
+    ];
+    assert_eq!(
+        tier_joining(
+            &scan_files(&files),
+            "collect_answers",
+            "collect_answers_flat"
+        )
+        .as_deref(),
+        Some("inline-assisted"),
+        "fixture must be an inline-assisted group"
+    );
+    let dir = repo_with(&files);
+    let root = dir.path();
+    fs::write(root.join("a.rs"), UNRELATED).unwrap();
+    stage_all(root);
+    let report = reprise::check::run(root, &Config::default(), "HEAD", None).unwrap();
+    assert_no_iu(&report, "deleting one member of an inline-assisted group");
+}
+
 #[test]
 fn baselined_untouched_findings_are_exempt() {
     let repo = git_repo_with_family();

@@ -252,8 +252,16 @@ fn best_span_match<'a>(cands: &[&'a UnitSummary], target: (u32, u32)) -> Option<
 /// methods on different receivers — so when several units share `bm.name`,
 /// disambiguate by span overlap / nearness, and for fingerprint-guarded tiers
 /// prefer a same-name candidate whose fingerprint matches the group. A UNIQUE
-/// name keeps the historical "name wins" behavior. With no usable/matching
-/// name, fall back to the fingerprint-guarded span-overlap map (tacky-muck).
+/// name keeps the "name wins" behavior.
+///
+/// A NAMED member whose name is gone from its file falls back to span overlap
+/// only on a fingerprint-guarded (exact) tier, where the group fingerprint
+/// vouches that the overlapping unit is this member renamed. Near and inline
+/// members carry no per-member fingerprint, and the unit occupying a deleted
+/// member's old lines is, as often as not, an unrelated function that shifted
+/// up — so there the member is unmapped: it has LEFT the group (D20(b)/(d),
+/// disloyal-fading). Only an anonymous member, which has no name to lose,
+/// keeps the unguarded span map.
 fn select_unit<'a>(
     us: &[&'a UnitSummary],
     bm: &BaselineMember,
@@ -264,7 +272,9 @@ fn select_unit<'a>(
         let named: Vec<&'a UnitSummary> =
             us.iter().copied().filter(|u| u.name == bm.name).collect();
         match named.as_slice() {
-            [] => {}                      // no name match: fall through to span-overlap
+            // No name match: only a fingerprint can vouch for a span map.
+            [] if !fp_guarded => return None,
+            [] => {}
             [only] => return Some(*only), // unique name: historical behavior
             many => {
                 // Multiple same-named units. For fp-guarded tiers, prefer the
@@ -493,9 +503,10 @@ pub fn run(
             // group fingerprint, so require a fingerprint match to accept a
             // span-overlap map; a genuinely deleted member then matches neither
             // name nor fingerprint, stays unmapped, and routes to the
-            // "unmapped ⇒ a file edit is a touch" branch below. Fuzzy tiers
-            // (near/inline) do not share an exact fingerprint, so they keep the
-            // loose span-overlap.
+            // unmapped branch below: it has left the group. Fuzzy tiers
+            // (near/inline) share no exact fingerprint, so there a named member
+            // whose name is gone is unmapped outright; nothing vouches for a
+            // span map (select_unit; disloyal-fading).
             let fp_guarded = region || e.tier == "exact-normalized";
             let mut touched: Vec<Member> = Vec::new();
             let mut untouched: Vec<Member> = Vec::new();
@@ -987,6 +998,22 @@ deleted file mode 100644
         assert_eq!(
             select_unit(&us, &bm, "zzz", false).unwrap().line_span,
             (10, 20)
+        );
+    }
+
+    #[test]
+    fn select_unit_unguarded_named_member_with_its_name_gone_is_unmapped() {
+        // A deleted near/inline member: an unrelated unit now occupies its old
+        // lines. Nothing vouches that it is the member, so it is not mapped.
+        let shifted = unit("checksum_stream", (2, 14), "aaa");
+        let us = vec![&shifted];
+        assert!(select_unit(&us, &bmember("process_batch_0", (2, 14)), "G", false).is_none());
+        // On a guarded tier the group fingerprint vouches for a rename.
+        let renamed = unit("renamed", (2, 14), "G");
+        let us = vec![&renamed];
+        assert!(select_unit(&us, &bmember("process_batch_0", (2, 14)), "G", true).is_some());
+        assert!(
+            select_unit(&[&shifted], &bmember("process_batch_0", (2, 14)), "G", true).is_none()
         );
     }
 
