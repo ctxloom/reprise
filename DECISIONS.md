@@ -2995,3 +2995,60 @@ Output is byte-identical to an uncapped scan in every completed run (md5 of the 
   4G, and asserts exit 0 and an identical report.
 
 The harness is `benches/memory-gate/capped-scan.sh` and `summ.sh`.
+
+## D93 — `reprise.toml` is versioned through tidemark; `version = 1` is required (2026-11-29)
+
+**Problem.** `reprise.toml` carried no version. D89 made an unknown key an error, so an older
+binary reading a newer file already fails, but it fails on whichever key it happens not to
+know, with no word that the file is from a newer reprise; and a newer binary has no way to
+tell an old file's shape from a mistyped current one, so it can only refuse it. The pre-release
+rule (0.x: break config shapes freely, no compatibility shims, no migrations; D89 applied it)
+deferred migrations, so there was nothing to tell apart. The Captain's ruling (2026-11-29)
+adopts the registry now, so the first shape change has the mechanism waiting for it, with
+version 1 only.
+
+**Decision.** `Config::load` reads `reprise.toml` through rust-support's migration registry, at
+the pin cherenkov uses (`tidemark`, `tidemark-files`, `tidemark-toml`, rev `a23f001`), and
+mirrors cherenkov's `project_config.rs`, so the suite reads its config files one way.
+- **`version` is required.** It is detected at the root key `version`
+  (`Layout::new(Toml).root_key("version")`), never assumed: the layout keeps tidemark's default
+  `Unstamped::Refuse`, not `Unstamped::As(1)`. A file without it is refused with
+  `loading <path>: it has no `version` key; add `version = 1` as its first line`.
+- **A newer version is refused**, naming both: `it is version 2, newer than version 1, the
+  newest this build of reprise reads; upgrade reprise`. A non-integer `version` is refused too.
+- **Unknown keys stay an error** (D89): `ConfigV1` and every table keep
+  `deny_unknown_fields`, and tidemark's TOML form reads the type with `toml_edit`'s serde, so
+  the error names the key and lists the valid ones, as before.
+- **A missing file is the defaults.** `Config::load` checks for the file before it calls
+  tidemark (tidemark loads a file; whether there is one is the caller's), as cherenkov does.
+- **Version 1 is current, with no step.** `ConfigV1` is the shape, `Config` an alias of it,
+  `registry()` is `builder(1, 1)`. Adding version 2 is: a `ConfigV2` type, `Config` pointed at
+  it, `impl TryFrom<ConfigV1> for ConfigV2`, `.forward::<ConfigV1, ConfigV2>(1)` in `registry`,
+  `.at::<ConfigV2>(2)` in `layout`, and `CURRENT_VERSION = 2` (the module doc of
+  `src/config.rs` says this). Migration is in memory; nothing is written back to a user's file.
+- **Errors are English.** tidemark's errors `Display` as code and args (`coded-diagnostic`);
+  the two a user meets on an upgrade are reprise's own words, the rest are rendered from
+  tidemark's and tidemark-files' en-US catalogs (`coded_diagnostic::catalog::render`). Every
+  refusal names the file and exits 2, as D89's did.
+- **Dependencies.** Direct: `tidemark`, `tidemark-files`, `tidemark-toml`, plus `file-system`,
+  `os` (the `Fs` seam `tidemark_files::load` reads through) and `coded-diagnostic` (the
+  renderer), all three already in `tidemark-files`' own graph. New to reprise's normal graph:
+  those six, `doc-path`, `toml_edit` 0.25.21, `tokio` (with `mio`, `signal-hook-registry`,
+  `pin-project-lite`; `os` uses it for signals), `process-wrap`, `nix`, `fs4`, `typed-path`,
+  `errno`, `cfg_aliases`. `toml` moves 1.1.2 → 1.2.3 (with `toml_datetime`, `toml_parser`,
+  `toml_writer`, `serde_spanned`) because `toml_edit` 0.25.21 needs `serde_spanned` ≥ 1.1.3.
+
+**Not taken.** `Unstamped::As(1)`, which would read today's unversioned files as version 1: the
+ruling is a required key. Every existing `reprise.toml` must add `version = 1`.
+
+**Tests.** `config::tests::{load_refuses_a_file_without_version_naming_it,
+load_reads_version_1, load_refuses_a_newer_version_naming_both,
+load_refuses_a_version_that_is_not_an_integer, load_refuses_unknown_keys_at_version_1,
+load_without_a_file_is_the_default, registry_builds}`, and in `tests/config_cli.rs`
+`config_without_version_exits_2_naming_file_and_fix`,
+`config_newer_than_the_build_exits_2_naming_both_versions` (`scan`, `check` and `metrics`,
+exit 2, nothing on stdout) and `config_at_version_1_runs`. The repo's own `reprise.toml` and
+every TOML string written as a `reprise.toml` by a test (`tests/m4a.rs`, `tests/config_cli.rs`,
+`crates/reprise-mcp`) carry `version = 1`. Strings parsed straight into `Config` with
+`toml::from_str` (one table's serde shape, never a file) do not go through the registry and
+are unchanged.

@@ -3,6 +3,7 @@
 reprise runs with **zero configuration** — every key below has a default and the
 tool works with no `reprise.toml` present. A `reprise.toml` at the scan root
 (the `<path>` you pass to `scan`/`check`) overrides individual keys; missing keys fall back to the default.
+The one exception is `version`, which a file must carry (below).
 **An unknown key is an error**, in every table and at the top level (D89): `scan`,
 `check` and `metrics` exit 2 with a message naming the key and the file, so a typo
 (`max_divergnce`) or a key reprise does not have never runs with defaults you did not
@@ -17,6 +18,35 @@ reject an unknown value when the file is parsed, naming it. The load path also v
 `scan`/`check` immediately with the valid-tier list, rather than only surfacing
 in CI — D31).
 
+## `version` (required, first)
+
+```toml
+version = 1
+
+[scan]
+exclude = ["benches/**"]
+```
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `version` | integer | **none: required in a file** | The version of the file's shape. This build reads version **1**. |
+
+A `reprise.toml` is versioned (D93). It is read through rust-support's migration registry
+(`tidemark`, the same registry cherenkov reads `cherenkov.toml` through): the version is read
+from the top-level `version` key, the file is loaded as that version's shape, and an older
+version is migrated in memory to the current one. Nothing is written back to the file.
+
+- **No `version`**: refused, never assumed. `scan`, `check` and `metrics` exit 2 with
+  `loading <path>/reprise.toml: it has no `version` key; add `version = 1` as its first line`.
+- **A version newer than the build reads** (`version = 2` against this build): refused, exit 2,
+  naming both versions and saying to upgrade reprise.
+- **A `version` that is not a non-negative integer** (`"1"`, `-1`, `1.0`): refused, exit 2.
+- **No file at all**: the defaults, as before. Only a file that exists must carry a version.
+
+Version 1 is the only version, so there are no migrations yet. Put `version` first: it is a
+top-level key, so it must come before any `[table]` header (TOML would otherwise read it as a
+key of that table, an unknown key).
+
 ## What drifted from spec §9
 
 | Change | Detail | Decision |
@@ -30,6 +60,7 @@ in CI — D31).
 | new `[cache]` section | `mode` (`per-file` / `off`), `base_state_entries` — the on-disk caches | D19, D77 |
 | new `[memory]` section | `budget_fraction`, `budget_bytes`, `force_gate`, `pack_dir` — the post-extraction spill gate; performance-only, never changes output | — |
 | `[scan] generated_paths` | spec §5.1 names these globs; §9's table only listed `generated_markers` | — |
+| new top-level `version`, **required** | a file without it, or newer than the build reads, is refused (exit 2); read through the `tidemark` migration registry | D93 |
 
 ---
 
@@ -219,6 +250,8 @@ calibration corpus so the self-scan is about the tool's own code, not planted
 benchmark clones:
 
 ```toml
+version = 1
+
 [scan]
 # The mutation benchmark is a corpus of PLANTED clones (seeds + curated
 # variants) — excluding it keeps the self-scan about the tool's own code.

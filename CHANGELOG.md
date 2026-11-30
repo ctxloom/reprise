@@ -102,6 +102,13 @@ The initial implementation, built in four phases against the Rev 9 spec
   `stats.unit_roles { production, test_support, test_body }` replaces `stats.test_units`.
 
 ### Config
+- **`reprise.toml` is versioned; `version = 1` is required (D93).** A `reprise.toml` must carry
+  a top-level `version` key, before any table. A file without it is refused (exit 2) with
+  `loading <path>: it has no `version` key; add `version = 1` as its first line`, and a
+  version newer than the build reads is refused naming both versions. The file is read through
+  rust-support's `tidemark` migration registry (the one cherenkov's `cherenkov.toml` uses), so
+  a later version 2 migrates older files in memory. A missing file is still the defaults.
+  **Existing `reprise.toml` files must add `version = 1`.**
 - **Unknown keys are an error (D89).** Every table, and the top level, rejects a key
   reprise does not have: `scan`, `check` and `metrics` exit 2 naming the key and the
   `reprise.toml` path. A typo or a removed key (`candidate_sim`, `[cache] enabled`,

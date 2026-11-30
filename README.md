@@ -69,7 +69,17 @@ crates.io publish is **coming soon** — the crate name was verified free as of
 ## The commands
 
 reprise runs with **zero configuration**. An optional `reprise.toml` at the scan
-root tunes it — see [`docs/CONFIG.md`](docs/CONFIG.md).
+root tunes it — see [`docs/CONFIG.md`](docs/CONFIG.md). The file is versioned: it must
+start with `version = 1` (a file without it, or with a version newer than the build reads,
+is refused with exit 2):
+
+```toml
+# reprise.toml
+version = 1
+
+[scan]
+exclude = ["benches/**"]
+```
 
 The examples below run against a three-file demo project whose report helpers were
 written by copy-paste-and-edit — the exact pattern reprise exists to catch:
@@ -143,6 +153,8 @@ point whose drift trend doesn't reset every PR — pin a git hash or tag:
 
 ```toml
 # reprise.toml
+version = 1
+
 [baseline]
 ref = "v1.4.0"   # or a commit sha — check uses this when --base is omitted
 ```
