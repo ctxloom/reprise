@@ -208,7 +208,7 @@ fn invalid_fail_on_rejected_at_config_load() {
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("reprise.toml"),
-        "[report]\nfail_on = \"sev-high\"\n",
+        "version = 1\n[report]\nfail_on = \"sev-high\"\n",
     )
     .unwrap();
     let err = Config::load(dir.path()).unwrap_err().to_string();
@@ -224,7 +224,7 @@ fn valid_fail_on_accepted_at_config_load() {
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("reprise.toml"),
-        "[report]\nfail_on = \"near-normalized\"\n",
+        "version = 1\n[report]\nfail_on = \"near-normalized\"\n",
     )
     .unwrap();
     assert!(Config::load(dir.path()).is_ok());

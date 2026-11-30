@@ -1,4 +1,5 @@
 # reprise scanning itself (dogfood config).
+version = 1
 
 [scan]
 # The mutation benchmark is a corpus of PLANTED clones (seeds + curated

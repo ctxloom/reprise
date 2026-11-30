@@ -55,6 +55,17 @@ sysinfo = "0.39.6"
 tempfile = "3.27.0"
 thiserror = "2.0.18"
 toml = "1.1.2"
+# `reprise.toml` is read through rust-support's migration registry (D93): its `version` is
+# detected, a newer one refused, an older one migrated in memory. The pin is cherenkov's, so
+# the suite reads its config files one way. `file-system` and `os` are the seam
+# `tidemark_files::load` reads the file through, and `coded-diagnostic` renders tidemark's
+# errors in English from their catalogs (all three already in `tidemark-files`' own graph).
+coded-diagnostic = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+file-system = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+os = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+tidemark = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+tidemark-files = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
+tidemark-toml = { git = "https://github.com/benjaminabbitt/rust-support", rev = "a23f001a25048d01e67f033770ccbfb6971b45fd" }
 tree-sitter = "0.26"
 tree-sitter-c = "0.24.2"
 tree-sitter-go = "0.25.0"

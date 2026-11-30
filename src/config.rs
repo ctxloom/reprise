@@ -1,13 +1,57 @@
 //! `reprise.toml` configuration (spec §9). Every key has a default; the tool
-//! must run with zero config.
+//! must run with zero config, and a missing file is the default config.
+//!
+//! The file is versioned, and `version` is required (D93):
+//!
+//! ```toml
+//! version = 1
+//! [scan]
+//! exclude = ["benches/**"]
+//! ```
+//!
+//! It is read through rust-support's migration registry (`tidemark`), as cherenkov reads
+//! `cherenkov.toml`: the version is detected at the root key `version`, the text loaded as
+//! that version's type and migrated in memory to the current one. A file with no `version`
+//! is refused (never assumed to be version 1), a version newer than this build reads is
+//! refused, and a key no version knows is refused (`deny_unknown_fields`, D89).
+//!
+//! # Adding version 2
+//!
+//! Version 1 is current, so no step is registered. Version 2 is one step:
+//!
+//! 1. Copy [`ConfigV1`] (and any table whose shape changes) to a `ConfigV2`, change what
+//!    changes, and point [`Config`] at `ConfigV2`. `ConfigV1` stays as it is: it is how
+//!    version-1 files read, forever.
+//! 2. Write `impl TryFrom<ConfigV1> for ConfigV2` (the step; it must set `version: 2`).
+//! 3. In [`registry`], `Registry::<Config>::builder(1, 2).forward::<ConfigV1, ConfigV2>(1)`;
+//!    in [`layout`], add `.at::<ConfigV2>(2)`; and bump [`CURRENT_VERSION`] to 2.
+//!
+//! A version-1 file then loads as `ConfigV1` and is carried to `ConfigV2` in memory; nothing is
+//! written back to the user's file.
 
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+use tidemark::{MigrateError, Registry, RegistryError, Version};
+use tidemark_files::{FilesError, Layout, load as load_file};
+use tidemark_toml::Toml;
 
-#[derive(Debug, Clone, Default, Deserialize)]
+/// The file's name, at the scan root.
+pub const FILE: &str = "reprise.toml";
+
+/// The `version` this build writes and reads without migrating.
+pub const CURRENT_VERSION: Version = 1;
+
+/// The current version's type: the one name that moves when version 2 arrives.
+pub type Config = ConfigV1;
+
+/// `reprise.toml` at version 1.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Config {
+pub struct ConfigV1 {
+    /// The version the file is at: where the registry finds it. Required in a file (a file
+    /// without it is refused before this type is read); [`CURRENT_VERSION`] by default.
+    pub version: Version,
     pub scan: ScanCfg,
     pub thresholds: Thresholds,
     pub normalize: NormalizeCfg,
@@ -28,7 +72,7 @@ pub struct Config {
 /// key's contract is extraction-relevant config only (`src/cache.rs`). Feeding
 /// a metrics knob into it would silently invalidate every cached file the first
 /// time somebody tuned a report threshold.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetricsCfg {
     /// Commits touching more than this many files are dropped from the
@@ -57,7 +101,7 @@ impl Default for MetricsCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MemoryCfg {
     /// Fraction of detected system RAM to budget for the scan (Gate 2,
@@ -102,7 +146,7 @@ impl Default for MemoryCfg {
 }
 
 /// `[memory] force_gate`: who decides whether extracted trees spill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ForceGate {
     /// Gate on this process's measured resident memory against the budget.
@@ -136,7 +180,7 @@ impl ForceGate {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BaselineCfg {
     /// Pinned git ref (hash/tag/branch) used as `check`'s default base when
@@ -159,7 +203,7 @@ impl Default for BaselineCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CacheCfg {
     /// Which cache the scan uses (spec §4, D8/D19). `per-file`: the version-keyed per-file
@@ -187,7 +231,7 @@ impl Default for CacheCfg {
 }
 
 /// `[cache] mode`: how scan results are cached between runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CacheMode {
     /// One entry per source file under `.reprise/cache/g<generation>/` (D77), keyed on
@@ -205,7 +249,7 @@ impl CacheCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InlineCfg {
     /// Best-effort inliner (spec §5.4, §9 `[inline]`).
@@ -264,7 +308,7 @@ impl Default for InlineCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ApiProfileCfg {
     /// api-profile tier (spec §5.7, §9 `[api_profile]`): suspicion-only.
@@ -289,7 +333,7 @@ impl Default for ApiProfileCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TestsCfg {
     /// Test-code policy (spec §5.1) for test-only findings (`testrole::is_test_finding`).
@@ -297,7 +341,7 @@ pub struct TestsCfg {
 }
 
 /// `[tests] mode`: where test-only findings go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TestsMode {
     /// Reported like production findings, in the main section.
@@ -317,7 +361,7 @@ impl Default for TestsCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetrievalCfg {
     /// Which candidate-generation retriever runs. It is the SOLE source of near-tier
@@ -408,7 +452,7 @@ impl Default for RetrievalCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScanCfg {
     /// Globs excluded from scanning, additive to .gitignore.
@@ -439,7 +483,7 @@ impl Default for ScanCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Thresholds {
     /// Post-normalization unit size floor — the single most important
@@ -510,7 +554,7 @@ impl Default for Thresholds {
 }
 
 /// `[retrieval] retriever`: the near tier's candidate generator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RetrieverKind {
     /// The §5.5.4 rare-peak constellation retriever (the §7.4b rivalry winner).
@@ -518,7 +562,7 @@ pub enum RetrieverKind {
     Landmark,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NormalizeCfg {
     /// Literals whose identity is structural (spec §5.2.5). String literals are
@@ -534,7 +578,7 @@ impl Default for NormalizeCfg {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReportCfg {
     pub top: usize,
@@ -563,7 +607,7 @@ pub struct ReportCfg {
 }
 
 /// `[report] sarif_fingerprint`: what keys a SARIF alert across edits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SarifFingerprint {
     /// Our structural/template-hash key in `partialFingerprints`, so an alert survives
@@ -575,7 +619,7 @@ pub enum SarifFingerprint {
 }
 
 /// `[report] literal_table_repeats` (D73): the fate of a literal-table `internal-repeat`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LiteralTableRepeats {
     /// Not reported.
@@ -601,22 +645,98 @@ impl Default for ReportCfg {
     }
 }
 
+impl Default for ConfigV1 {
+    fn default() -> Self {
+        ConfigV1 {
+            version: CURRENT_VERSION,
+            scan: ScanCfg::default(),
+            thresholds: Thresholds::default(),
+            normalize: NormalizeCfg::default(),
+            report: ReportCfg::default(),
+            tests: TestsCfg::default(),
+            retrieval: RetrievalCfg::default(),
+            inline: InlineCfg::default(),
+            api_profile: ApiProfileCfg::default(),
+            baseline: BaselineCfg::default(),
+            cache: CacheCfg::default(),
+            memory: MemoryCfg::default(),
+            metrics: MetricsCfg::default(),
+        }
+    }
+}
+
+/// The registry of the file's versions: 1 to 1, so no step yet (see the module doc for how
+/// version 2 is added).
+pub fn registry() -> Result<Registry<Config>, RegistryError> {
+    Registry::<Config>::builder(CURRENT_VERSION, CURRENT_VERSION).build()
+}
+
+/// Where the version is (the root key `version`), and the type each version's text loads as.
+/// An unstamped file is refused: the layout's default, never `Unstamped::As`.
+fn layout() -> Layout<Toml> {
+    Layout::new(Toml).root_key("version").at::<ConfigV1>(1)
+}
+
+/// A diagnostic in English: its message in the en-US catalog `ftl` (a crate's `EN_US.1`).
+struct English<'a>(&'a str, &'a dyn coded_diagnostic::Diagnostic);
+
+impl std::fmt::Display for English<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::catalog::render(self.0, self.1, f)
+    }
+}
+
+/// `e`, a refusal of the file at `path`, in words that say what to do about it. The two a
+/// user meets on an upgrade are reprise's own words; the rest are tidemark's, in English.
+fn refused(path: &Path, e: &FilesError) -> anyhow::Error {
+    let file = path.display();
+    match e {
+        FilesError::Migrate {
+            cause: MigrateError::NoVersion { .. },
+            ..
+        } => anyhow::anyhow!(
+            "loading {file}: it has no `version` key; add `version = {CURRENT_VERSION}` as its \
+             first line (reprise.toml is versioned)"
+        ),
+        FilesError::Migrate {
+            cause: MigrateError::TooNew { found, current },
+            ..
+        } => anyhow::anyhow!(
+            "loading {file}: it is version {found}, newer than version {current}, the newest \
+             this build of reprise reads; upgrade reprise"
+        ),
+        FilesError::Migrate { cause, .. } => {
+            let why = English(tidemark::EN_US.1, cause).to_string();
+            anyhow::anyhow!("loading {file}: {}", why.trim_end())
+        }
+        // A parse error, an unknown key or a bad value: the file is not named by tidemark.
+        other => {
+            let why = English(tidemark_files::EN_US.1, other).to_string();
+            anyhow::anyhow!("loading {file}: {}", why.trim_end())
+        }
+    }
+}
+
 impl Config {
     /// Load `reprise.toml` from the scan root if present, else defaults.
     pub fn load(root: &Path) -> anyhow::Result<Config> {
-        let path = root.join("reprise.toml");
-        if path.is_file() {
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
-            // Every table is `deny_unknown_fields`: a misspelled or removed key is an error
-            // naming the key, never a silent default. Bad enum values fail on the same path.
-            let config: Config =
-                toml::from_str(&text).with_context(|| format!("loading {}", path.display()))?;
-            config.validate()?;
-            Ok(config)
-        } else {
-            Ok(Config::default())
+        let path = root.join(FILE);
+        if !path.is_file() {
+            return Ok(Config::default());
         }
+        let path =
+            std::path::absolute(&path).with_context(|| format!("reading {}", path.display()))?;
+        let registry = registry().context("reprise.toml's version registry")?;
+        let dir = path.parent().unwrap_or(&path);
+        let fs = file_system::Os::new(os::host(), dir)
+            .with_context(|| format!("reading {}", path.display()))?;
+        // Every table is `deny_unknown_fields`: a misspelled or removed key is an error
+        // naming the key, never a silent default. Bad enum values fail on the same path.
+        let config = load_file(&fs, &path, &layout(), &registry)
+            .map(|loaded| loaded.migrated.object)
+            .map_err(|e| refused(&path, &e))?;
+        config.validate()?;
+        Ok(config)
     }
 
     /// Effective inline caller-own floor (`[inline] min_caller_tokens`, default the unit floor).
@@ -783,12 +903,107 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         std::fs::write(
             dir.path().join("reprise.toml"),
-            "[thresholds]\nmax_divergnce = 0.2\n",
+            "version = 1\n[thresholds]\nmax_divergnce = 0.2\n",
         )
         .unwrap();
         let err = format!("{:#}", Config::load(dir.path()).unwrap_err());
         assert!(err.contains("reprise.toml"), "names the file: {err}");
         assert!(err.contains("max_divergnce"), "names the key: {err}");
+    }
+
+    /// `text` written as `reprise.toml` in a fresh directory, and what `Config::load` says.
+    fn load_text(text: &str) -> (tempfile::TempDir, anyhow::Result<Config>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("reprise.toml"), text).unwrap();
+        let loaded = Config::load(dir.path());
+        (dir, loaded)
+    }
+
+    /// `version` is required (D93): a file without it is refused, naming the file and saying
+    /// what to add, never read as version 1. An otherwise-empty file too.
+    #[test]
+    fn load_refuses_a_file_without_version_naming_it() {
+        for text in ["[thresholds]\nmax_holes = 7\n", ""] {
+            let (_dir, loaded) = load_text(text);
+            let err = format!("{:#}", loaded.unwrap_err());
+            assert!(err.contains("reprise.toml"), "names the file: {err}");
+            assert!(err.contains("version = 1"), "says to add the key: {err}");
+        }
+    }
+
+    /// Version 1 loads, its keys read and the rest defaulted.
+    #[test]
+    fn load_reads_version_1() {
+        let (_dir, loaded) = load_text("version = 1\n[thresholds]\nmax_holes = 7\n");
+        let cfg = loaded.unwrap();
+        assert_eq!(cfg.version, 1);
+        assert_eq!(cfg.thresholds.max_holes, 7);
+        assert_eq!(cfg.min_unit_floor(), Config::default().min_unit_floor());
+    }
+
+    /// A version newer than this build reads is refused, naming the file and both versions.
+    #[test]
+    fn load_refuses_a_newer_version_naming_both() {
+        let (_dir, loaded) = load_text("version = 2\n");
+        let err = format!("{:#}", loaded.unwrap_err());
+        assert!(err.contains("reprise.toml"), "names the file: {err}");
+        assert!(
+            err.contains("version 2") && err.contains("version 1"),
+            "names both versions: {err}"
+        );
+    }
+
+    /// A `version` that is not a non-negative integer is refused, naming the file.
+    #[test]
+    fn load_refuses_a_version_that_is_not_an_integer() {
+        for text in ["version = \"1\"\n", "version = -1\n", "version = 1.0\n"] {
+            let (_dir, loaded) = load_text(text);
+            let err = format!("{:#}", loaded.unwrap_err());
+            assert!(
+                err.contains("reprise.toml"),
+                "{text:?}: names the file: {err}"
+            );
+            assert!(err.contains("version"), "{text:?}: names the key: {err}");
+        }
+    }
+
+    /// An unknown key is still refused through the registry, in any table (D89).
+    #[test]
+    fn load_refuses_unknown_keys_at_version_1() {
+        for text in [
+            "version = 1\nno_such_key = 1\n",
+            "version = 1\n[thresholdz]\nmax_holes = 7\n",
+            "version = 1\n[memory]\nno_such_key = 1\n",
+        ] {
+            let (_dir, loaded) = load_text(text);
+            let err = format!("{:#}", loaded.unwrap_err());
+            assert!(
+                err.contains("reprise.toml"),
+                "{text:?}: names the file: {err}"
+            );
+            assert!(
+                err.contains("unknown field"),
+                "{text:?}: says the key is unknown: {err}"
+            );
+        }
+    }
+
+    /// No `reprise.toml` is the default config, at the current version.
+    #[test]
+    fn load_without_a_file_is_the_default() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(cfg.version, super::CURRENT_VERSION);
+        assert_eq!(
+            cfg.thresholds.max_holes,
+            Config::default().thresholds.max_holes
+        );
+    }
+
+    /// The registry builds: its versions line up with the layout's.
+    #[test]
+    fn registry_builds() {
+        super::registry().unwrap();
     }
 
     /// Every enumerated key rejects an unknown value at DESERIALIZE (load) time, naming the

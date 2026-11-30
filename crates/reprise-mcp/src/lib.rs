@@ -340,7 +340,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path().join("reprise.toml"),
-            "[thresholds]\nmax_divergence = 0.5\n",
+            "version = 1\n[thresholds]\nmax_divergence = 0.5\n",
         );
         write(dir.path().join("existing.py"), extended_py());
         let root = dir.path();
